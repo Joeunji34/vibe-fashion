@@ -1,0 +1,201 @@
+@import url("https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&display=swap");
+
+:root {
+  --navy: #1a2a4a;
+  --coral: #ff6b5b;
+  --ink: #1a2a4a;
+  --muted: #737b89;
+  --paper: #f6f7f9;
+  --line: #e6e9ef;
+}
+
+body {
+  color: var(--ink);
+  font-family: "Noto Sans KR", sans-serif;
+}
+
+.site-header {
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand-mark {
+  color: var(--navy);
+  font-family: "Playfair Display", "Noto Sans KR", serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.06em;
+}
+
+.brand-mark span {
+  color: var(--coral);
+}
+
+.navbar .nav-link {
+  color: var(--navy);
+  font-size: 0.9rem;
+}
+
+/* 히어로 문구와 CTA를 화면 중앙에 배치합니다. */
+.hero-section {
+  display: flex;
+  min-height: 490px;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, var(--navy), #080b12);
+  color: #fff;
+  text-align: center;
+}
+
+.hero-content {
+  padding-top: 5rem;
+  padding-bottom: 5rem;
+}
+
+.eyebrow {
+  color: var(--coral);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.hero-section .eyebrow {
+  color: #ffaaa0;
+}
+
+.hero-section h1 {
+  margin: 0 0 1rem;
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+  font-weight: 600;
+  letter-spacing: -0.07em;
+  line-height: 1.2;
+}
+
+.hero-copy {
+  margin-bottom: 1.75rem;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.hero-button {
+  padding: 0.8rem 1.5rem;
+  border-color: var(--coral);
+  background: var(--coral);
+  color: #fff;
+  font-size: 0.9rem;
+}
+
+.hero-button:hover,
+.hero-button:focus-visible {
+  border-color: #f35445;
+  background: #f35445;
+  color: #fff;
+}
+
+.product-section {
+  padding-top: 5rem !important;
+  padding-bottom: 5rem !important;
+}
+
+.section-heading h2 {
+  font-size: 1.8rem;
+  font-weight: 600;
+  letter-spacing: -0.06em;
+}
+
+.text-link {
+  color: var(--navy);
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+/* 카드 호버 효과와 할인 배지 스타일입니다. */
+.product-card {
+  position: relative;
+  height: 100%;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.product-card:hover {
+  z-index: 1;
+  transform: scale(1.02);
+  box-shadow: 0 12px 28px rgba(26, 42, 74, 0.16);
+}
+
+.product-image {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  background: var(--paper);
+  object-fit: cover;
+}
+
+.discount-badge {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 1;
+  padding: 0.35rem 0.6rem;
+  border-radius: 999px;
+  background: var(--coral);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.product-category {
+  margin-bottom: 0.35rem;
+  color: var(--muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+}
+
+.product-name {
+  margin-bottom: 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.product-price {
+  margin-bottom: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  transition: font-weight 180ms ease;
+}
+
+.product-card:hover .product-price {
+  font-weight: 700;
+}
+
+.site-footer {
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.footer-brand {
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+
+@media (max-width: 768px) {
+  .hero-section {
+    min-height: 420px;
+  }
+
+  .product-section {
+    padding-top: 3.5rem !important;
+    padding-bottom: 3.5rem !important;
+  }
+
+  .section-heading h2 {
+    font-size: 1.45rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product-card,
+  .product-price {
+    transition: none;
+  }
+}
