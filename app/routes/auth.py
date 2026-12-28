@@ -1,0 +1,425 @@
+import os
+import secrets
+from functools import wraps
+from typing import Any, Callable, TypeVar, cast
+
+from flask import (
+    Blueprint,
+    current_app,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from supabase import create_client
+from supabase_auth.errors import AuthApiError
+
+
+auth = Blueprint("auth", __name__)
+SITE_URL = os.getenv("SITE_URL", "http://localhost:5000").rstrip("/")
+F = TypeVar("F", bound=Callable[..., Any])
+
+ERROR_MESSAGES = {
+    "email_not_confirmed": "이메일 인증이 완료되지 않았습니다. 인증 메일을 확인해 주세요.",
+    "invalid_credentials": "이메일 또는 비밀번호를 확인해 주세요.",
+    "required_fields": "이메일과 비밀번호를 모두 입력해 주세요.",
+    "email_required": "이메일을 입력해 주세요.",
+    "signup_failed": "회원가입을 완료하지 못했습니다. 입력 정보를 확인해 주세요.",
+    "email_already_registered": "이미 가입된 이메일입니다. 로그인해 주세요.",
+    "email_not_authorized": "Supabase 기본 메일은 프로젝트 팀에 등록된 주소로만 발송됩니다. 다른 주소로 보내려면 Custom SMTP를 설정해 주세요.",
+    "email_send_failed": "인증 메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "confirmation_failed": "인증 링크가 만료되었거나 이미 사용되었습니다. 가장 최근에 받은 인증 메일을 가입을 시작한 같은 브라우저에서 열어 주세요.",
+    "confirmation_session_missing": "인증 요청 정보가 만료되었거나 찾을 수 없습니다. 최신 인증 메일을 요청해 주세요.",
+    "login_required": "로그인이 필요한 서비스입니다.",
+    "logout_revocation_failed": "현재 브라우저에서는 로그아웃되었습니다. Supabase 세션 폐기에 실패했습니다.",
+    "reset_link_invalid": "비밀번호 재설정 링크가 유효하지 않거나 만료되었습니다.",
+    "reset_session_missing": "재설정 요청 정보가 만료되었거나 찾을 수 없습니다. 비밀번호 재설정 메일을 다시 요청해 주세요.",
+    "password_mismatch": "비밀번호와 비밀번호 확인이 일치하지 않습니다.",
+    "password_too_short": "비밀번호는 8자 이상 입력해 주세요.",
+    "password_reset_failed": "비밀번호를 변경하지 못했습니다. 재설정 링크를 다시 요청해 주세요.",
+    "service_unavailable": "인증 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+}
+SUCCESS_MESSAGES = {
+    "login_success": "로그인되었습니다.",
+    "email_confirmed": "이메일 인증이 완료되었습니다.",
+    "verification_email_sent": "인증 메일을 보냈습니다. 메일함에서 인증을 완료해 주세요.",
+    "recovery_email_sent": "계정이 존재하는 경우 비밀번호 재설정 메일을 보냈습니다.",
+    "recovery_verified": "새 비밀번호를 입력해 주세요.",
+    "password_reset_success": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
+}
+
+
+def _query_alert() -> dict[str, str] | None:
+    error_code = request.args.get("error")
+    if error_code:
+        return {
+            "class": "danger",
+            "message": ERROR_MESSAGES.get(
+                error_code, "요청을 처리하지 못했습니다. 다시 시도해 주세요."
+            ),
+        }
+
+    success_code = request.args.get("success")
+    if success_code:
+        return {
+            "class": "success",
+            "message": SUCCESS_MESSAGES.get(
+                success_code, "요청이 성공적으로 처리되었습니다."
+            ),
+        }
+    return None
+
+
+def _supabase_client():
+    supabase_url = os.getenv("SUPABASE_URL")
+    publishable_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    if not supabase_url or not publishable_key:
+        raise RuntimeError("Supabase 인증 환경 변수가 설정되지 않았습니다.")
+    return create_client(supabase_url, publishable_key)
+
+
+def _auth_url(endpoint: str, **query_params: str) -> str:
+    return f"{SITE_URL}{url_for(endpoint, **query_params)}"
+
+
+def _store_auth_session(response: Any) -> bool:
+    user = response.user
+    auth_session = response.session
+    if user is None or auth_session is None:
+        return False
+
+    session.clear()
+    session["user_id"] = user.id
+    session["user_email"] = user.email
+    session["access_token"] = auth_session.access_token
+    session["refresh_token"] = auth_session.refresh_token
+    session["expires_at"] = auth_session.expires_at
+    return True
+
+
+def _store_pkce_verifier(client: Any, state: str) -> None:
+    auth_client = client.auth
+    verifier_key = f"{auth_client._storage_key}-code-verifier"
+    verifier = auth_client._storage.get_item(verifier_key)
+    if verifier:
+        cache = current_app.extensions["auth_pkce_cache"]
+        if not cache.set(f"auth-pkce:{state}", verifier, timeout=3600):
+            raise RuntimeError("PKCE 검증기를 서버 캐시에 저장하지 못했습니다.")
+        session["supabase_code_verifier"] = verifier
+
+
+def _exchange_pkce_code(code: str, state: str) -> Any | None:
+    cache_key = f"auth-pkce:{state}" if state else ""
+    cache = current_app.extensions["auth_pkce_cache"]
+    verifier = cache.get(cache_key) if cache_key else None
+    verifier = verifier or session.get("supabase_code_verifier")
+    if not verifier:
+        return None
+
+    client = _supabase_client()
+    auth_client = client.auth
+    verifier_key = f"{auth_client._storage_key}-code-verifier"
+    auth_client._storage.set_item(verifier_key, verifier)
+    response = auth_client.exchange_code_for_session({"auth_code": code})
+    if cache_key:
+        cache.delete(cache_key)
+    session.pop("supabase_code_verifier", None)
+    return response
+
+
+def _auth_error_code(error: AuthApiError) -> str:
+    return str(error.code or "")
+
+
+def login_required(view: F) -> F:
+    @wraps(view)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        if not session.get("user_id"):
+            return redirect(url_for("auth.login", error="login_required"))
+        return view(*args, **kwargs)
+
+    return cast(F, wrapped)
+
+
+@auth.route("/auth/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        return render_template("auth/login.html", alert=_query_alert())
+
+    email = request.form.get("email", "").strip().lower()
+    password = request.form.get("password", "")
+    if not email or not password:
+        return redirect(url_for("auth.login", error="required_fields"))
+
+    try:
+        response = _supabase_client().auth.sign_in_with_password(
+            {"email": email, "password": password}
+        )
+    except AuthApiError as error:
+        code = _auth_error_code(error)
+        if code == "email_not_confirmed":
+            return redirect(url_for("auth.login", error="email_not_confirmed"))
+        return redirect(url_for("auth.login", error="invalid_credentials"))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 로그인 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.login", error="service_unavailable"))
+
+    if not _store_auth_session(response):
+        return redirect(url_for("auth.login", error="invalid_credentials"))
+    return redirect(url_for("auth.mypage", success="login_success"))
+
+
+@auth.route("/auth/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "GET":
+        return render_template("auth/signup.html", alert=_query_alert())
+
+    email = request.form.get("email", "").strip().lower()
+    password = request.form.get("password", "")
+    password_confirm = request.form.get("password_confirm", "")
+    if not email or not password or not password_confirm:
+        return redirect(url_for("auth.signup", error="required_fields"))
+    if password != password_confirm:
+        return redirect(url_for("auth.signup", error="password_mismatch"))
+    if len(password) < 8:
+        return redirect(url_for("auth.signup", error="password_too_short"))
+
+    state = secrets.token_urlsafe(32)
+    try:
+        client = _supabase_client()
+        client.auth.sign_up(
+            {
+                "email": email,
+                "password": password,
+                "options": {
+                    "email_redirect_to": _auth_url(
+                        "auth.confirm", state=state
+                    ),
+                },
+            }
+        )
+        _store_pkce_verifier(client, state)
+    except AuthApiError as error:
+        code = _auth_error_code(error)
+        current_app.logger.warning(
+            "Supabase 회원가입 실패 (code=%s, status=%s)",
+            code or "unknown",
+            error.status,
+        )
+        if "email address not authorized" in error.message.casefold():
+            error_code = "email_not_authorized"
+        elif code in {"user_already_exists", "email_exists"}:
+            error_code = "email_already_registered"
+        else:
+            error_code = "signup_failed"
+        return redirect(url_for("auth.signup", error=error_code))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 회원가입 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.signup", error="service_unavailable"))
+
+    return redirect(
+        url_for("auth.signup_complete", success="verification_email_sent")
+    )
+
+
+@auth.route("/auth/signup-complete")
+def signup_complete():
+    alert = _query_alert() or {
+        "class": "success",
+        "message": SUCCESS_MESSAGES["verification_email_sent"],
+    }
+    return render_template("auth/signup_complete.html", alert=alert)
+
+
+@auth.route("/auth/confirm")
+def confirm():
+    token_hash = request.args.get("token_hash", "").strip()
+    code = request.args.get("code", "").strip()
+    state = request.args.get("state", "").strip()
+    otp_type = request.args.get("type", "signup")
+    if request.args.get("error"):
+        return redirect(url_for("auth.login", error="confirmation_failed"))
+
+    try:
+        if token_hash and otp_type in {"signup", "email"}:
+            response = _supabase_client().auth.verify_otp(
+                {"token_hash": token_hash, "type": otp_type}
+            )
+        elif code:
+            response = _exchange_pkce_code(code, state)
+        else:
+            return redirect(url_for("auth.login", error="confirmation_failed"))
+    except AuthApiError:
+        return redirect(url_for("auth.login", error="confirmation_failed"))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 이메일 인증 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.login", error="service_unavailable"))
+
+    if response is None:
+        return redirect(
+            url_for("auth.login", error="confirmation_session_missing")
+        )
+    if not _store_auth_session(response):
+        return redirect(url_for("auth.login", error="confirmation_failed"))
+    return redirect(url_for("auth.mypage", success="email_confirmed"))
+
+
+@auth.route("/auth/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "GET":
+        return render_template("auth/forgot_password.html", alert=_query_alert())
+
+    email = request.form.get("email", "").strip().lower()
+    if not email:
+        return redirect(url_for("auth.forgot_password", error="email_required"))
+
+    state = secrets.token_urlsafe(32)
+    try:
+        client = _supabase_client()
+        client.auth.reset_password_for_email(
+            email,
+            options={
+                "redirect_to": _auth_url(
+                    "auth.reset_password", state=state
+                )
+            },
+        )
+        _store_pkce_verifier(client, state)
+    except AuthApiError:
+        return redirect(url_for("auth.forgot_password", error="email_send_failed"))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 비밀번호 재설정 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.forgot_password", error="service_unavailable"))
+
+    return redirect(
+        url_for("auth.forgot_password", success="recovery_email_sent")
+    )
+
+
+@auth.route("/auth/reset-password", methods=["GET", "POST"])
+def reset_password():
+    if request.method == "GET":
+        token_hash = request.args.get("token_hash", "").strip()
+        code = request.args.get("code", "").strip()
+        state = request.args.get("state", "").strip()
+        if request.args.get("error"):
+            return redirect(
+                url_for("auth.forgot_password", error="reset_link_invalid")
+            )
+        if token_hash or code:
+            if token_hash and request.args.get("type") != "recovery":
+                return redirect(
+                    url_for("auth.forgot_password", error="reset_link_invalid")
+                )
+            try:
+                if token_hash:
+                    response = _supabase_client().auth.verify_otp(
+                        {"token_hash": token_hash, "type": "recovery"}
+                    )
+                else:
+                    response = _exchange_pkce_code(code, state)
+            except AuthApiError:
+                return redirect(
+                    url_for("auth.forgot_password", error="reset_link_invalid")
+                )
+            except RuntimeError:
+                current_app.logger.exception(
+                    "Supabase 비밀번호 재설정 설정을 확인할 수 없습니다."
+                )
+                return redirect(
+                    url_for("auth.forgot_password", error="service_unavailable")
+                )
+
+            if response is None:
+                return redirect(
+                    url_for("auth.forgot_password", error="reset_session_missing")
+                )
+            if not _store_auth_session(response):
+                return redirect(
+                    url_for("auth.forgot_password", error="reset_link_invalid")
+                )
+            return redirect(
+                url_for("auth.reset_password", success="recovery_verified")
+            )
+
+        if not session.get("user_id") or not session.get("access_token"):
+            return redirect(
+                url_for("auth.forgot_password", error="reset_link_invalid")
+            )
+        return render_template("auth/reset_password.html", alert=_query_alert())
+
+    password = request.form.get("password", "")
+    password_confirm = request.form.get("password_confirm", "")
+    if password != password_confirm:
+        return redirect(
+            url_for("auth.reset_password", error="password_mismatch")
+        )
+    if len(password) < 8:
+        return redirect(
+            url_for("auth.reset_password", error="password_too_short")
+        )
+    if not session.get("access_token") or not session.get("refresh_token"):
+        return redirect(
+            url_for("auth.forgot_password", error="reset_link_invalid")
+        )
+
+    try:
+        client = _supabase_client()
+        client.auth.set_session(
+            session["access_token"],
+            session["refresh_token"],
+        )
+        client.auth.update_user({"password": password})
+    except AuthApiError:
+        return redirect(
+            url_for("auth.forgot_password", error="reset_link_invalid")
+        )
+    except RuntimeError:
+        current_app.logger.exception(
+            "Supabase 비밀번호 재설정 설정을 확인할 수 없습니다."
+        )
+        return redirect(
+            url_for("auth.reset_password", error="service_unavailable")
+        )
+
+    session.clear()
+    return redirect(
+        url_for("auth.login", success="password_reset_success")
+    )
+
+
+@auth.route("/mypage")
+@login_required
+def mypage():
+    return render_template(
+        "auth/mypage.html",
+        email=session.get("user_email", ""),
+        alert=_query_alert(),
+    )
+
+
+@auth.route("/auth/logout", methods=["POST"])
+def logout():
+    access_token = session.get("access_token")
+    refresh_token = session.get("refresh_token")
+    revocation_failed = False
+
+    try:
+        if access_token and refresh_token:
+            client = _supabase_client()
+            client.auth.set_session(access_token, refresh_token)
+            client.auth.sign_out({"scope": "local"})
+    except AuthApiError as error:
+        current_app.logger.warning(
+            "Supabase 로그아웃 세션 폐기 실패 (code=%s, status=%s)",
+            _auth_error_code(error) or "unknown",
+            error.status,
+        )
+        revocation_failed = True
+    finally:
+        session.clear()
+
+    if revocation_failed:
+        return redirect(url_for("auth.login", error="logout_revocation_failed"))
+    return redirect(url_for("main.home"))

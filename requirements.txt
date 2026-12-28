@@ -1,4 +1,6 @@
 Flask
+Flask-Session>=0.6,<0.7
+cachelib
 python-dotenv
 supabase
 gunicorn

@@ -1,16 +1,54 @@
 import os
 
+from cachelib.file import FileSystemCache
 from flask import Flask
 from dotenv import load_dotenv
+from flask_session import Session
 
 
 def create_app():
     """Flask 애플리케이션을 만들고 필요한 설정과 라우트를 연결합니다."""
     load_dotenv()
     app = Flask(__name__)
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-key-change-me")
+    secret_key = os.getenv("FLASK_SECRET_KEY")
+    if not secret_key:
+        raise RuntimeError("FLASK_SECRET_KEY 환경 변수가 설정되지 않았습니다.")
+    app.secret_key = secret_key
 
-    from app.routes import main
+    session_file_dir = os.getenv(
+        "SESSION_FILE_DIR",
+        os.path.join(os.path.expanduser("~"), ".vibe-fashion", "sessions"),
+    )
+    os.makedirs(session_file_dir, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(session_file_dir, 0o700)
+
+    auth_pkce_cache_dir = os.path.join(session_file_dir, "auth-pkce")
+    os.makedirs(auth_pkce_cache_dir, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(auth_pkce_cache_dir, 0o700)
+
+    app.config.update(
+        SESSION_TYPE="filesystem",
+        SESSION_FILE_DIR=session_file_dir,
+        SESSION_FILE_MODE=0o600,
+        SESSION_PERMANENT=False,
+        SESSION_USE_SIGNER=True,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv(
+            "SITE_URL", "http://localhost:5000"
+        ).startswith("https://"),
+    )
+    app.extensions["auth_pkce_cache"] = FileSystemCache(
+        auth_pkce_cache_dir,
+        default_timeout=3600,
+        mode=0o600,
+    )
+    Session(app)
+
+    from app.routes import auth, main
 
     app.register_blueprint(main)
+    app.register_blueprint(auth)
     return app

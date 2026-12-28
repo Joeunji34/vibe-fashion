@@ -21,6 +21,17 @@
             <li class="nav-item"><a class="nav-link" href="#story">브랜드 스토리</a></li>
             <li class="nav-item"><a class="nav-link" href="#new-arrivals">전체 상품</a></li>
           </ul>
+          <div class="d-flex flex-column flex-lg-row gap-2 ms-lg-4 mt-3 mt-lg-0">
+            {% if session.get("user_id") %}
+            <a class="btn btn-outline-dark btn-sm rounded-pill px-3" href="{{ url_for('auth.mypage') }}">마이페이지</a>
+            <form method="post" action="{{ url_for('auth.logout') }}" class="m-0">
+              <button type="submit" class="btn btn-outline-danger btn-sm rounded-pill px-3">로그아웃</button>
+            </form>
+            {% else %}
+            <a class="btn btn-outline-dark btn-sm rounded-pill px-3" href="{{ url_for('auth.login') }}">로그인</a>
+            <a class="btn btn-dark btn-sm rounded-pill px-3" href="{{ url_for('auth.signup') }}">회원가입</a>
+            {% endif %}
+          </div>
         </div>
       </nav>
     </header>

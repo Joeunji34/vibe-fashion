@@ -1,0 +1,427 @@
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from app import create_app
+from supabase_auth.errors import AuthApiError
+
+
+class AuthRoutesTestCase(unittest.TestCase):
+    def setUp(self):
+        self.session_dir = tempfile.TemporaryDirectory()
+        self.environment = patch.dict(
+            os.environ,
+            {
+                "FLASK_SECRET_KEY": "test-secret-key",
+                "SESSION_FILE_DIR": self.session_dir.name,
+                "SITE_URL": "https://shop.example",
+                "SUPABASE_URL": "https://project.example",
+                "SUPABASE_PUBLISHABLE_KEY": "test-publishable-key",
+            },
+        )
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        self.addCleanup(self.session_dir.cleanup)
+        self.app = create_app()
+        self.app.config["TESTING"] = True
+        self.client = self.app.test_client()
+
+    def auth_response(self):
+        user = SimpleNamespace(id="user-123", email="shopper@example.com")
+        auth_session = SimpleNamespace(
+            access_token="server-access-token",
+            refresh_token="server-refresh-token",
+            expires_at=1_900_000_000,
+        )
+        return SimpleNamespace(user=user, session=auth_session)
+
+    def test_unconfirmed_login_redirects_with_error_code(self):
+        auth_client = SimpleNamespace(
+            sign_in_with_password=unittest.mock.Mock(
+                side_effect=AuthApiError(
+                    "Email not confirmed", 400, "email_not_confirmed"
+                )
+            )
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.post(
+                "/auth/login",
+                data={"email": "shopper@example.com", "password": "password123"},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=email_not_confirmed"
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("이메일 인증이 완료되지 않았습니다".encode(), page.data)
+
+    def test_signup_sets_email_confirmation_redirect(self):
+        sign_up = unittest.mock.Mock()
+        storage = unittest.mock.Mock()
+        storage.get_item.return_value = "signup-verifier"
+        auth_client = SimpleNamespace(
+            sign_up=sign_up,
+            _storage_key="test-auth-key",
+            _storage=storage,
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.post(
+                "/auth/signup",
+                data={
+                    "email": "shopper@example.com",
+                    "password": "password123",
+                    "password_confirm": "password123",
+                },
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/signup-complete?success=verification_email_sent",
+        )
+        confirm_url = urlsplit(
+            sign_up.call_args.args[0]["options"]["email_redirect_to"]
+        )
+        self.assertEqual(confirm_url.scheme, "https")
+        self.assertEqual(confirm_url.netloc, "shop.example")
+        self.assertEqual(confirm_url.path, "/auth/confirm")
+        state = parse_qs(confirm_url.query)["state"][0]
+        self.assertEqual(
+            self.app.extensions["auth_pkce_cache"].get(f"auth-pkce:{state}"),
+            "signup-verifier",
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(
+                auth_session["supabase_code_verifier"], "signup-verifier"
+            )
+
+    def test_signup_reports_supabase_default_smtp_address_restriction(self):
+        sign_up = unittest.mock.Mock(
+            side_effect=AuthApiError(
+                "Email address not authorized", 403, "email_not_authorized"
+            )
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=SimpleNamespace(sign_up=sign_up)),
+        ):
+            response = self.client.post(
+                "/auth/signup",
+                data={
+                    "email": "shopper@example.com",
+                    "password": "password123",
+                    "password_confirm": "password123",
+                },
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/signup?error=email_not_authorized",
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("Custom SMTP를 설정해 주세요".encode(), page.data)
+
+    def test_auth_forms_render_with_bootstrap_and_korean_alerts(self):
+        for path in (
+            "/auth/login",
+            "/auth/signup",
+            "/auth/signup-complete",
+            "/auth/forgot-password",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"bootstrap@5.3.3", response.data)
+        signup_complete = self.client.get("/auth/signup-complete")
+        self.assertIn("스팸함을 확인해 주세요".encode(), signup_complete.data)
+
+        with self.client.session_transaction() as auth_session:
+            auth_session["user_id"] = "user-123"
+            auth_session["access_token"] = "server-access-token"
+        reset_form = self.client.get("/auth/reset-password")
+        self.assertEqual(reset_form.status_code, 200)
+        self.assertIn("새 비밀번호 설정".encode(), reset_form.data)
+
+        login_page = self.client.get("/auth/login?error=email_not_confirmed")
+        self.assertIn("이메일 인증이 완료되지 않았습니다".encode(), login_page.data)
+
+    def test_forgot_password_requests_reset_link(self):
+        reset_email = unittest.mock.Mock()
+        storage = unittest.mock.Mock()
+        storage.get_item.return_value = "recovery-verifier/PASSWORD_RECOVERY"
+        auth_client = SimpleNamespace(
+            reset_password_for_email=reset_email,
+            _storage_key="test-auth-key",
+            _storage=storage,
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.post(
+                "/auth/forgot-password",
+                data={"email": "shopper@example.com"},
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/forgot-password?success=recovery_email_sent",
+        )
+        reset_url = urlsplit(
+            reset_email.call_args.kwargs["options"]["redirect_to"]
+        )
+        self.assertEqual(reset_url.path, "/auth/reset-password")
+        state = parse_qs(reset_url.query)["state"][0]
+        self.assertEqual(
+            self.app.extensions["auth_pkce_cache"].get(f"auth-pkce:{state}"),
+            "recovery-verifier/PASSWORD_RECOVERY",
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(
+                auth_session["supabase_code_verifier"],
+                "recovery-verifier/PASSWORD_RECOVERY",
+            )
+
+    def test_confirmation_saves_server_session_and_redirects_to_mypage(self):
+        auth_client = SimpleNamespace(
+            verify_otp=unittest.mock.Mock(return_value=self.auth_response())
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.get(
+                "/auth/confirm?token_hash=one-time-token&type=email"
+            )
+
+        self.assertEqual(
+            response.headers["Location"], "/mypage?success=email_confirmed"
+        )
+        cookie = self.client.get_cookie("session")
+        self.assertIsNotNone(cookie)
+        self.assertNotIn("server-access-token", cookie.value)
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["user_id"], "user-123")
+            self.assertEqual(auth_session["access_token"], "server-access-token")
+        self.assertEqual(
+            auth_client.verify_otp.call_args.args[0],
+            {"token_hash": "one-time-token", "type": "email"},
+        )
+        mypage = self.client.get(response.headers["Location"])
+        self.assertEqual(mypage.status_code, 200)
+        self.assertIn(b"shopper@example.com", mypage.data)
+
+    def test_confirmation_exchanges_pkce_code_without_browser_session(self):
+        storage = unittest.mock.Mock()
+        auth_client = SimpleNamespace(
+            _storage_key="test-auth-key",
+            _storage=storage,
+            exchange_code_for_session=unittest.mock.Mock(
+                return_value=self.auth_response()
+            ),
+        )
+        self.app.extensions["auth_pkce_cache"].set(
+            "auth-pkce:email-state",
+            "signup-verifier",
+            timeout=3600,
+        )
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.get(
+                "/auth/confirm?code=one-time-auth-code&state=email-state"
+            )
+
+        self.assertEqual(
+            response.headers["Location"], "/mypage?success=email_confirmed"
+        )
+        storage.set_item.assert_called_once_with(
+            "test-auth-key-code-verifier", "signup-verifier"
+        )
+        auth_client.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "one-time-auth-code"}
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["user_id"], "user-123")
+            self.assertNotIn("supabase_code_verifier", auth_session)
+
+    def test_expired_confirmation_link_prompts_user_to_open_latest_email(self):
+        response = self.client.get(
+            "/auth/confirm?error=access_denied&error_code=otp_expired"
+        )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?error=confirmation_failed",
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn("가장 최근에 받은 인증 메일".encode(), login_page.data)
+
+    def test_pkce_confirmation_without_state_returns_actionable_error(self):
+        response = self.client.get("/auth/confirm?code=one-time-auth-code")
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?error=confirmation_session_missing",
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn("최신 인증 메일".encode(), login_page.data)
+
+    def test_password_recovery_verifies_token_then_updates_password(self):
+        auth_client = SimpleNamespace(
+            verify_otp=unittest.mock.Mock(return_value=self.auth_response()),
+            set_session=unittest.mock.Mock(),
+            update_user=unittest.mock.Mock(),
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            verified = self.client.get(
+                "/auth/reset-password?token_hash=recovery-token&type=recovery"
+            )
+            self.assertEqual(
+                verified.headers["Location"],
+                "/auth/reset-password?success=recovery_verified",
+            )
+            updated = self.client.post(
+                "/auth/reset-password",
+                data={
+                    "password": "new-password123",
+                    "password_confirm": "new-password123",
+                },
+            )
+
+        self.assertEqual(
+            updated.headers["Location"],
+            "/auth/login?success=password_reset_success",
+        )
+        auth_client.set_session.assert_called_once_with(
+            "server-access-token", "server-refresh-token"
+        )
+        auth_client.update_user.assert_called_once_with(
+            {"password": "new-password123"}
+        )
+
+    def test_password_recovery_exchanges_pkce_code_then_updates_password(self):
+        storage = unittest.mock.Mock()
+        auth_client = SimpleNamespace(
+            _storage_key="test-auth-key",
+            _storage=storage,
+            exchange_code_for_session=unittest.mock.Mock(
+                return_value=self.auth_response()
+            ),
+            set_session=unittest.mock.Mock(),
+            update_user=unittest.mock.Mock(),
+        )
+        self.app.extensions["auth_pkce_cache"].set(
+            "auth-pkce:recovery-state",
+            "recovery-verifier/PASSWORD_RECOVERY",
+            timeout=3600,
+        )
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            verified = self.client.get(
+                "/auth/reset-password?code=one-time-auth-code&state=recovery-state"
+            )
+            updated = self.client.post(
+                "/auth/reset-password",
+                data={
+                    "password": "new-password123",
+                    "password_confirm": "new-password123",
+                },
+            )
+
+        self.assertEqual(
+            verified.headers["Location"],
+            "/auth/reset-password?success=recovery_verified",
+        )
+        self.assertEqual(
+            updated.headers["Location"],
+            "/auth/login?success=password_reset_success",
+        )
+        auth_client.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "one-time-auth-code"}
+        )
+        auth_client.update_user.assert_called_once_with(
+            {"password": "new-password123"}
+        )
+
+    def test_mypage_requires_session_user_id(self):
+        response = self.client.get("/mypage")
+
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=login_required"
+        )
+
+    def test_homepage_shows_auth_links_for_anonymous_users(self):
+        query = unittest.mock.Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = []
+        with patch("app.routes.main.create_client") as create_client:
+            create_client.return_value.table.return_value = query
+            response = self.client.get("/")
+
+        self.assertIn('href="/auth/login">로그인</a>'.encode(), response.data)
+        self.assertIn('href="/auth/signup">회원가입</a>'.encode(), response.data)
+
+        with self.client.session_transaction() as auth_session:
+            auth_session["user_id"] = "user-123"
+        with patch("app.routes.main.create_client") as create_client:
+            create_client.return_value.table.return_value = query
+            signed_in_response = self.client.get("/")
+
+        self.assertIn('href="/mypage">마이페이지</a>'.encode(), signed_in_response.data)
+        self.assertIn('action="/auth/logout"'.encode(), signed_in_response.data)
+        self.assertIn("로그아웃".encode(), signed_in_response.data)
+        self.assertNotIn(
+            'href="/auth/login">로그인</a>'.encode(), signed_in_response.data
+        )
+        mypage = self.client.get("/mypage")
+        self.assertIn('action="/auth/logout"'.encode(), mypage.data)
+
+    def test_logout_revokes_local_supabase_session_and_clears_flask_session(self):
+        auth_client = SimpleNamespace(
+            set_session=unittest.mock.Mock(),
+            sign_out=unittest.mock.Mock(),
+        )
+        with self.client.session_transaction() as auth_session:
+            auth_session["user_id"] = "user-123"
+            auth_session["access_token"] = "server-access-token"
+            auth_session["refresh_token"] = "server-refresh-token"
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.post("/auth/logout")
+
+        self.assertEqual(response.headers["Location"], "/")
+        auth_client.set_session.assert_called_once_with(
+            "server-access-token", "server-refresh-token"
+        )
+        auth_client.sign_out.assert_called_once_with({"scope": "local"})
+        with self.client.session_transaction() as auth_session:
+            self.assertNotIn("user_id", auth_session)
+            self.assertNotIn("access_token", auth_session)
+            self.assertNotIn("refresh_token", auth_session)
+
+
+if __name__ == "__main__":
+    unittest.main()
