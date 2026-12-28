@@ -146,6 +146,10 @@ class AuthRoutesTestCase(unittest.TestCase):
             'href="/auth/microsoft">Microsoft로 로그인</a>'.encode(),
             login_page.data,
         )
+        self.assertIn('href="/auth/kakao"'.encode(), login_page.data)
+        self.assertIn("bi-chat-fill".encode(), login_page.data)
+        self.assertIn("#FEE500".encode(), login_page.data)
+        self.assertIn("bootstrap-icons@1.11.3".encode(), login_page.data)
         signup_complete = self.client.get("/auth/signup-complete")
         self.assertIn("스팸함을 확인해 주세요".encode(), signup_complete.data)
 
@@ -300,6 +304,42 @@ class AuthRoutesTestCase(unittest.TestCase):
                 auth_session["supabase_code_verifier"],
                 "microsoft-verifier",
             )
+
+    def test_kakao_login_starts_kakao_oauth_and_stores_pkce_verifier(self):
+        storage = unittest.mock.Mock()
+        storage.get_item.return_value = "kakao-verifier"
+        sign_in = unittest.mock.Mock(
+            return_value=SimpleNamespace(
+                url="https://project.example/auth/v1/authorize?provider=kakao"
+            )
+        )
+        auth_client = SimpleNamespace(
+            sign_in_with_oauth=sign_in,
+            _storage_key="test-auth-key",
+            _storage=storage,
+        )
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.get("/auth/kakao")
+
+        self.assertEqual(
+            response.headers["Location"],
+            "https://project.example/auth/v1/authorize?provider=kakao",
+        )
+        self.assertEqual(
+            sign_in.call_args.args[0],
+            {
+                "provider": "kakao",
+                "options": {
+                    "redirect_to": "https://shop.example/auth/callback",
+                },
+            },
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["supabase_code_verifier"], "kakao-verifier")
 
     def test_social_callback_exchanges_code_and_saves_user_session(self):
         storage = unittest.mock.Mock()

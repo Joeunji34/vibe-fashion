@@ -423,6 +423,26 @@ def microsoft_login():
     return redirect(response.url)
 
 
+@auth.route("/auth/kakao")
+def kakao_login():
+    try:
+        client = _supabase_client()
+        response = client.auth.sign_in_with_oauth(
+            {
+                "provider": "kakao",
+                "options": {
+                    "redirect_to": _auth_url("auth.callback"),
+                },
+            }
+        )
+        _store_pkce_verifier(client)
+    except RuntimeError:
+        current_app.logger.exception("Supabase 카카오 로그인 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.login", error="service_unavailable"))
+
+    return redirect(response.url)
+
+
 @auth.route("/auth/callback")
 def callback():
     code = request.args.get("code", "").strip()

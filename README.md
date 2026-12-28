@@ -5,6 +5,7 @@
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `FLASK_SECRET_KEY`, `SITE_URL`을 환경 변수로 설정합니다.
 - Supabase의 허용 리디렉션 URL에 `{SITE_URL}/auth/confirm?state=*`, `{SITE_URL}/auth/reset-password?state=*`, `{SITE_URL}/auth/callback`을 등록해야 합니다.
 - Microsoft 소셜 로그인을 사용하려면 Supabase Auth의 Azure 공급자를 활성화합니다. Microsoft Entra 앱에는 Supabase 대시보드에 표시되는 공급자 콜백 URL(일반적으로 `https://<project-ref>.supabase.co/auth/v1/callback`)을 등록하고, 앱 콜백 `{SITE_URL}/auth/callback`은 Supabase 허용 리디렉션 URL에 추가합니다.
+- Entra 앱이 단일 테넌트(이 조직 디렉터리의 계정만)라면 Supabase Auth의 Azure 공급자 설정에서 **Azure Tenant URL**을 `https://login.microsoftonline.com/<tenant-id>`로 지정합니다. 멀티테넌트 앱은 기본 `common`, 개인 Microsoft 계정 전용 앱은 `https://login.microsoftonline.com/consumers`를 사용합니다.
 - Supabase Azure 공급자는 유효한 이메일 주소가 필요하며 앱은 `email` scope를 이미 요청합니다. Microsoft Entra 앱 등록의 **Token configuration**에서 **Add optional claim > ID > email**을 추가해 ID 토큰에 이메일 claim을 포함합니다. 이메일이 없는 계정은 이 방식으로 로그인할 수 없습니다. 이메일 검증 여부까지 확인하려면 Supabase가 권장하는 `xms_edov` ID 토큰 claim도 추가합니다.
 - 기본 `SITE_URL`은 `http://localhost:5000`입니다. Supabase의 Site URL 및 허용 리디렉션 URL에 이 주소를 등록하세요.
 - 프로젝트 팀 외 이메일 주소로 인증 메일을 보내려면 Supabase Auth의 SMTP 설정에 Custom SMTP를 구성해야 합니다. Supabase 기본 발송은 테스트용으로 제한됩니다.
