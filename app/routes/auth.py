@@ -31,6 +31,8 @@ ERROR_MESSAGES = {
     "email_send_failed": "인증 메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "confirmation_failed": "인증 링크가 만료되었거나 이미 사용되었습니다. 가장 최근에 받은 인증 메일을 가입을 시작한 같은 브라우저에서 열어 주세요.",
     "confirmation_session_missing": "인증 요청 정보가 만료되었거나 찾을 수 없습니다. 최신 인증 메일을 요청해 주세요.",
+    "callback_failed": "소셜 로그인 인증에 실패했습니다. 다시 시도해 주세요.",
+    "provider_email_missing": "소셜 계정의 이메일을 Supabase에서 확인하지 못했습니다. Microsoft 로그인이라면 Entra 앱 등록의 Token configuration에서 ID 토큰에 email 선택 클레임을 추가하고, 계정에 이메일 주소가 있는지 확인해 주세요.",
     "login_required": "로그인이 필요한 서비스입니다.",
     "logout_revocation_failed": "현재 브라우저에서는 로그아웃되었습니다. Supabase 세션 폐기에 실패했습니다.",
     "reset_link_invalid": "비밀번호 재설정 링크가 유효하지 않거나 만료되었습니다.",
@@ -98,14 +100,15 @@ def _store_auth_session(response: Any) -> bool:
     return True
 
 
-def _store_pkce_verifier(client: Any, state: str) -> None:
+def _store_pkce_verifier(client: Any, state: str | None = None) -> None:
     auth_client = client.auth
     verifier_key = f"{auth_client._storage_key}-code-verifier"
     verifier = auth_client._storage.get_item(verifier_key)
     if verifier:
-        cache = current_app.extensions["auth_pkce_cache"]
-        if not cache.set(f"auth-pkce:{state}", verifier, timeout=3600):
-            raise RuntimeError("PKCE 검증기를 서버 캐시에 저장하지 못했습니다.")
+        if state:
+            cache = current_app.extensions["auth_pkce_cache"]
+            if not cache.set(f"auth-pkce:{state}", verifier, timeout=3600):
+                raise RuntimeError("PKCE 검증기를 서버 캐시에 저장하지 못했습니다.")
         session["supabase_code_verifier"] = verifier
 
 
@@ -399,7 +402,49 @@ def mypage():
     )
 
 
-@auth.route("/auth/logout", methods=["POST"])
+@auth.route("/auth/microsoft")
+def microsoft_login():
+    try:
+        client = _supabase_client()
+        response = client.auth.sign_in_with_oauth(
+            {
+                "provider": "azure",
+                "options": {
+                    "redirect_to": _auth_url("auth.callback"),
+                    "scopes": "email",
+                },
+            }
+        )
+        _store_pkce_verifier(client)
+    except RuntimeError:
+        current_app.logger.exception("Supabase Microsoft 로그인 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.login", error="service_unavailable"))
+
+    return redirect(response.url)
+
+
+@auth.route("/auth/callback")
+def callback():
+    code = request.args.get("code", "").strip()
+    state = request.args.get("state", "").strip()
+    provider_error = request.args.get("error_description", "").casefold()
+    if "error getting user email from external provider" in provider_error:
+        return redirect(url_for("auth.login", error="provider_email_missing"))
+    if not code or request.args.get("error"):
+        return redirect(url_for("auth.login", error="callback_failed"))
+
+    try:
+        response = _exchange_pkce_code(code, state)
+    except (AuthApiError, RuntimeError):
+        current_app.logger.exception("Supabase 소셜 로그인 콜백을 처리하지 못했습니다.")
+        return redirect(url_for("auth.login", error="callback_failed"))
+
+    if response is None or not _store_auth_session(response):
+        return redirect(url_for("auth.login", error="callback_failed"))
+    return redirect(url_for("auth.mypage"))
+
+
+@auth.route("/auth/logout", methods=["GET"])
 def logout():
     access_token = session.get("access_token")
     refresh_token = session.get("refresh_token")

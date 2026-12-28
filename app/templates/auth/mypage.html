@@ -15,10 +15,8 @@
               <h1 class="h3 mb-4">마이페이지</h1>
               {% include "auth/_alert.html" %}
               <p class="mb-0">로그인한 이메일: <strong>{{ email }}</strong></p>
-              <form method="post" action="{{ url_for('auth.logout') }}" class="mt-4">
-                <button type="submit" class="btn btn-outline-danger">로그아웃</button>
-                <a class="btn btn-outline-secondary" href="{{ url_for('main.home') }}">홈으로</a>
-              </form>
+              <a class="btn btn-outline-danger mt-4" href="{{ url_for('auth.logout') }}">로그아웃</a>
+              <a class="btn btn-outline-secondary mt-4" href="{{ url_for('main.home') }}">홈으로</a>
             </div>
           </section>
         </div>

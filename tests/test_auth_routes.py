@@ -141,6 +141,11 @@ class AuthRoutesTestCase(unittest.TestCase):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
                 self.assertIn(b"bootstrap@5.3.3", response.data)
+        login_page = self.client.get("/auth/login")
+        self.assertIn(
+            'href="/auth/microsoft">Microsoft로 로그인</a>'.encode(),
+            login_page.data,
+        )
         signup_complete = self.client.get("/auth/signup-complete")
         self.assertIn("스팸함을 확인해 주세요".encode(), signup_complete.data)
 
@@ -255,6 +260,98 @@ class AuthRoutesTestCase(unittest.TestCase):
         with self.client.session_transaction() as auth_session:
             self.assertEqual(auth_session["user_id"], "user-123")
             self.assertNotIn("supabase_code_verifier", auth_session)
+
+    def test_microsoft_login_starts_azure_oauth_with_email_scope(self):
+        storage = unittest.mock.Mock()
+        storage.get_item.return_value = "microsoft-verifier"
+        sign_in = unittest.mock.Mock(
+            return_value=SimpleNamespace(
+                url="https://project.example/auth/v1/authorize?provider=azure"
+            )
+        )
+        auth_client = SimpleNamespace(
+            sign_in_with_oauth=sign_in,
+            _storage_key="test-auth-key",
+            _storage=storage,
+        )
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.get("/auth/microsoft")
+
+        self.assertEqual(
+            response.headers["Location"],
+            "https://project.example/auth/v1/authorize?provider=azure",
+        )
+        self.assertEqual(
+            sign_in.call_args.args[0],
+            {
+                "provider": "azure",
+                "options": {
+                    "redirect_to": "https://shop.example/auth/callback",
+                    "scopes": "email",
+                },
+            },
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(
+                auth_session["supabase_code_verifier"],
+                "microsoft-verifier",
+            )
+
+    def test_social_callback_exchanges_code_and_saves_user_session(self):
+        storage = unittest.mock.Mock()
+        auth_client = SimpleNamespace(
+            _storage_key="test-auth-key",
+            _storage=storage,
+            exchange_code_for_session=unittest.mock.Mock(
+                return_value=self.auth_response()
+            ),
+        )
+        with self.client.session_transaction() as auth_session:
+            auth_session["supabase_code_verifier"] = "microsoft-verifier"
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.get("/auth/callback?code=social-auth-code")
+
+        self.assertEqual(response.headers["Location"], "/mypage")
+        storage.set_item.assert_called_once_with(
+            "test-auth-key-code-verifier",
+            "microsoft-verifier",
+        )
+        auth_client.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "social-auth-code"}
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["user_id"], "user-123")
+            self.assertEqual(auth_session["user_email"], "shopper@example.com")
+
+    def test_social_callback_failure_redirects_to_login_error(self):
+        response = self.client.get("/auth/callback?error=access_denied")
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?error=callback_failed",
+        )
+
+    def test_social_callback_explains_missing_provider_email(self):
+        response = self.client.get(
+            "/auth/callback?error=server_error"
+            "&error_code=unexpected_failure"
+            "&error_description=Error+getting+user+email+from+external+provider"
+        )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?error=provider_email_missing",
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn("email 선택 클레임".encode(), login_page.data)
 
     def test_expired_confirmation_link_prompts_user_to_open_latest_email(self):
         response = self.client.get(
@@ -388,13 +485,13 @@ class AuthRoutesTestCase(unittest.TestCase):
             signed_in_response = self.client.get("/")
 
         self.assertIn('href="/mypage">마이페이지</a>'.encode(), signed_in_response.data)
-        self.assertIn('action="/auth/logout"'.encode(), signed_in_response.data)
+        self.assertIn('href="/auth/logout"'.encode(), signed_in_response.data)
         self.assertIn("로그아웃".encode(), signed_in_response.data)
         self.assertNotIn(
             'href="/auth/login">로그인</a>'.encode(), signed_in_response.data
         )
         mypage = self.client.get("/mypage")
-        self.assertIn('action="/auth/logout"'.encode(), mypage.data)
+        self.assertIn('href="/auth/logout"'.encode(), mypage.data)
 
     def test_logout_revokes_local_supabase_session_and_clears_flask_session(self):
         auth_client = SimpleNamespace(
@@ -410,7 +507,7 @@ class AuthRoutesTestCase(unittest.TestCase):
             "app.routes.auth._supabase_client",
             return_value=SimpleNamespace(auth=auth_client),
         ):
-            response = self.client.post("/auth/logout")
+            response = self.client.get("/auth/logout")
 
         self.assertEqual(response.headers["Location"], "/")
         auth_client.set_session.assert_called_once_with(
