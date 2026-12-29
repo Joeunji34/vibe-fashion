@@ -659,7 +659,9 @@ def order_complete(order_id):
 
     order_response = (
         client.table("orders")
-        .select("id, order_number, total_amount, shipping_fee, paid_at")
+        .select(
+            "id, order_number, shipping_address, total_amount, shipping_fee, paid_at"
+        )
         .eq("id", order_id)
         .eq("profile_id", session["user_id"])
         .eq("status", "paid")

@@ -631,6 +631,9 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertEqual(complete_response.status_code, 200)
         self.assertIn("주문이 완료되었습니다".encode(), complete_response.data)
         self.assertIn("34,800원".encode(), complete_response.data)
+        self.assertIn("서울시 강남구".encode(), complete_response.data)
+        self.assertIn("마이페이지로".encode(), complete_response.data)
+        self.assertIn("쇼핑 계속하기".encode(), complete_response.data)
 
     def test_order_create_stops_if_conditional_stock_update_fails(self):
         self.supabase.tables["carts"] = [self._checkout_cart_row(quantity=2)]

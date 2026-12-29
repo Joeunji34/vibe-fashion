@@ -25,6 +25,12 @@
             <p class="text-secondary mb-0">주문번호: <strong>{{ order.order_number }}</strong></p>
           </div>
 
+          <section class="bg-light rounded p-3 mb-4" aria-labelledby="shipping-address-heading">
+            <h2 class="h6 mb-2" id="shipping-address-heading">배송지</h2>
+            <p class="mb-0">{{ order.shipping_address }}</p>
+          </section>
+
+          <h2 class="h5 mb-3">주문 상품</h2>
           <div class="d-grid gap-3 mb-4">
             {% for item in items %}
             <article class="d-flex justify-content-between gap-3 border-bottom pb-3">
@@ -50,7 +56,8 @@
             <span class="h5 mb-0">{{ grand_total_display }}</span>
           </div>
 
-          <div class="text-center mt-4">
+          <div class="d-flex flex-column flex-sm-row justify-content-center gap-2 mt-4">
+            <a class="btn btn-outline-dark rounded-pill px-4" href="{{ url_for('auth.mypage') }}">마이페이지로</a>
             <a class="btn btn-dark rounded-pill px-4" href="{{ url_for('main.home') }}">쇼핑 계속하기</a>
           </div>
         </div>
