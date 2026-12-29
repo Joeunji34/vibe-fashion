@@ -22,10 +22,11 @@
         <h1 class="mb-0">주문서</h1>
       </div>
 
-      {% if payment_completed %}
+      {% if order_created %}
       <div class="alert alert-success" role="status">
-        테스트 결제가 완료되었습니다. 실제 결제나 주문 저장은 진행되지 않았습니다.
+        테스트 주문이 생성되었습니다. 실제 결제는 진행되지 않았습니다.
       </div>
+      <p class="mb-4">주문번호: <strong>{{ order_number }}</strong></p>
       <a class="btn btn-dark rounded-pill px-4" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
       {% else %}
       <div class="row g-4">
@@ -36,7 +37,10 @@
           <section class="card border-0 shadow-sm">
             <div class="card-body p-4">
               <h2 class="h4 mb-4">배송지 정보</h2>
-              <form id="checkout-form" method="post" action="{{ url_for('main.order_checkout') }}">
+              <form id="checkout-form" method="post" action="{{ url_for('main.create_order') }}">
+                {% if errors.get("cart") %}
+                <div class="alert alert-danger" role="alert">{{ errors["cart"] }}</div>
+                {% endif %}
                 <div class="mb-3">
                   <label class="form-label" for="recipient-name">수령인 이름</label>
                   <input

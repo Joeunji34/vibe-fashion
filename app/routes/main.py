@@ -1,5 +1,6 @@
 import os
 import re
+import uuid
 
 from flask import (
     Blueprint,
@@ -70,12 +71,15 @@ def _checkout_cart_data(client, profile_id):
         subtotal += line_total
         items.append(
             {
+                "product_id": item["product_id"],
+                "option_id": item["option_id"],
                 "product_name": product["name"],
                 "thumbnail_url": product["thumbnail_url"],
                 "color": option["color"],
                 "size": option["size"],
                 "stock": option["stock"],
                 "quantity": item["quantity"],
+                "unit_price": unit_price,
                 "unit_price_display": _format_price(unit_price),
                 "line_total_display": _format_price(line_total),
                 "line_total": line_total,
@@ -289,7 +293,7 @@ def cart():
     )
 
 
-@main.route("/order/checkout", methods=["GET", "POST"])
+@main.route("/order/checkout", methods=["GET"])
 @login_required
 def order_checkout():
     client = get_authenticated_supabase_client()
@@ -303,55 +307,162 @@ def order_checkout():
         return redirect(url_for("main.cart"))
 
     dummy_payment_enabled = current_app.testing or current_app.debug
+    return render_template(
+        "checkout.html",
+        **checkout_data,
+        form_values={
+            "recipient_name": "",
+            "phone_number": "",
+            "address": "",
+            "memo": "",
+        },
+        errors={},
+        order_created=False,
+        order_number=None,
+        dummy_payment_enabled=dummy_payment_enabled,
+    )
+
+
+@main.route("/order/create", methods=["POST"])
+@login_required
+def create_order():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    checkout_data = _checkout_cart_data(client, session["user_id"])
+    if checkout_data is None:
+        if request.is_json:
+            return jsonify(success=False, message="장바구니가 비어 있습니다."), 409
+        return redirect(url_for("main.cart"))
+
+    if any(item["stock"] == 0 for item in checkout_data["items"]):
+        if request.is_json:
+            return (
+                jsonify(
+                    success=False,
+                    message="품절된 상품이 있어 주문할 수 없습니다",
+                ),
+                409,
+            )
+        return redirect(url_for("main.cart"))
+
+    payload = request.get_json(silent=True) if request.is_json else request.form
+    if not hasattr(payload, "get"):
+        return jsonify(success=False, message="요청 정보를 확인해 주세요."), 400
+
+    def read_text(field, alternate=None):
+        value = payload.get(field)
+        if value is None and alternate:
+            value = payload.get(alternate)
+        return value.strip() if isinstance(value, str) else ""
+
     form_values = {
-        "recipient_name": "",
-        "phone_number": "",
-        "address": "",
-        "memo": "",
+        "recipient_name": read_text("recipient_name"),
+        "phone_number": read_text("phone_number", "recipient_phone"),
+        "address": read_text("address", "shipping_address"),
+        "memo": read_text("memo"),
     }
     errors = {}
-    payment_completed = False
+    if not form_values["recipient_name"]:
+        errors["recipient_name"] = "수령인 이름을 입력해 주세요."
+    if not re.fullmatch(r"010-\d{4}-\d{4}", form_values["phone_number"]):
+        errors["phone_number"] = "휴대폰 번호를 010-0000-0000 형식으로 입력해 주세요."
+    if len(form_values["address"]) < 5:
+        errors["address"] = "배송 주소를 5자 이상 입력해 주세요."
 
-    if request.method == "POST":
-        form_values = {
-            field: request.form.get(field, "").strip()
-            for field in form_values
+    for item in checkout_data["items"]:
+        quantity = item["quantity"]
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            errors["cart"] = "장바구니 수량을 확인해 주세요."
+            break
+        if quantity > item["stock"]:
+            errors["cart"] = (
+                f"{item['product_name']}의 수량이 현재 재고({item['stock']}개)를 "
+                "초과합니다."
+            )
+            break
+
+    if errors:
+        validation_status = 409 if "cart" in errors else 400
+        if request.is_json:
+            return jsonify(success=False, errors=errors), validation_status
+        return render_template(
+            "checkout.html",
+            **checkout_data,
+            form_values=form_values,
+            errors=errors,
+            order_created=False,
+            order_number=None,
+            dummy_payment_enabled=current_app.testing or current_app.debug,
+        ), validation_status
+
+    if not current_app.testing and not current_app.debug:
+        message = "더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다."
+        if request.is_json:
+            return jsonify(success=False, message=message), 403
+        errors["payment"] = message
+        return render_template(
+            "checkout.html",
+            **checkout_data,
+            form_values=form_values,
+            errors=errors,
+            order_created=False,
+            order_number=None,
+            dummy_payment_enabled=False,
+        ), 403
+
+    order_number = f"VF-{uuid.uuid4().hex.upper()}"
+    order_response = (
+        client.table("orders")
+        .insert(
+            {
+                "profile_id": session["user_id"],
+                "order_number": order_number,
+                "shipping_address": form_values["address"],
+                "recipient_name": form_values["recipient_name"],
+                "recipient_phone": form_values["phone_number"],
+            }
+        )
+        .select("id, order_number")
+        .execute()
+    )
+    if not order_response.data or not order_response.data[0].get("id"):
+        raise RuntimeError("주문 생성 후 주문 ID를 확인할 수 없습니다.")
+
+    order_id = order_response.data[0]["id"]
+    order_items = [
+        {
+            "order_id": order_id,
+            "product_id": item["product_id"],
+            "option_id": item["option_id"],
+            "product_name": item["product_name"],
+            "color": item["color"],
+            "size": item["size"],
+            "quantity": item["quantity"],
+            "price": item["unit_price"],
         }
-        if not form_values["recipient_name"]:
-            errors["recipient_name"] = "수령인 이름을 입력해 주세요."
-        if not re.fullmatch(r"010-\d{4}-\d{4}", form_values["phone_number"]):
-            errors["phone_number"] = "휴대폰 번호를 010-0000-0000 형식으로 입력해 주세요."
-        if len(form_values["address"]) < 5:
-            errors["address"] = "배송 주소를 5자 이상 입력해 주세요."
+        for item in checkout_data["items"]
+    ]
+    client.table("order_items").insert(order_items).execute()
 
-        if not dummy_payment_enabled:
-            errors["payment"] = "더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다."
-            return render_template(
-                "checkout.html",
-                **checkout_data,
-                form_values=form_values,
-                errors=errors,
-                payment_completed=False,
-                dummy_payment_enabled=dummy_payment_enabled,
-            ), 403
-        if errors:
-            return render_template(
-                "checkout.html",
-                **checkout_data,
-                form_values=form_values,
-                errors=errors,
-                payment_completed=False,
-                dummy_payment_enabled=dummy_payment_enabled,
-            ), 400
-        payment_completed = True
-
+    if request.is_json:
+        return (
+            jsonify(
+                success=True,
+                message="주문이 생성되었습니다.",
+                order_number=order_number,
+            ),
+            201,
+        )
     return render_template(
         "checkout.html",
         **checkout_data,
         form_values=form_values,
-        errors=errors,
-        payment_completed=payment_completed,
-        dummy_payment_enabled=dummy_payment_enabled,
+        errors={},
+        order_created=True,
+        order_number=order_number,
+        dummy_payment_enabled=True,
     )
 
 

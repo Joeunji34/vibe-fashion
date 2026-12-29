@@ -55,9 +55,37 @@ class FakeSupabaseQuery:
         return self
 
     def execute(self):
+        if self.inserted_data is not None:
+            operation = "insert"
+        elif self.updated_data is not None:
+            operation = "update"
+        elif self.delete_requested:
+            operation = "delete"
+        else:
+            operation = "select"
+        self.client.operation_log.append((operation, self.table_name))
+
         if self.table_name == "carts" and self.inserted_data is not None:
             self.client.inserted_cart_items.append(self.inserted_data)
             return SimpleNamespace(data=[self.inserted_data])
+
+        if self.inserted_data is not None:
+            requested_rows = (
+                self.inserted_data
+                if isinstance(self.inserted_data, list)
+                else [self.inserted_data]
+            )
+            table_rows = self.client.tables.setdefault(self.table_name, [])
+            inserted_rows = []
+            payloads = self.client.insert_payloads.setdefault(self.table_name, [])
+            for requested_row in requested_rows:
+                payloads.append(dict(requested_row))
+                inserted_row = dict(requested_row)
+                if self.table_name == "orders":
+                    inserted_row.setdefault("id", f"order-{len(table_rows) + 1}")
+                table_rows.append(inserted_row)
+                inserted_rows.append(inserted_row)
+            return SimpleNamespace(data=inserted_rows)
 
         rows = self.client.tables.get(self.table_name, [])
         filtered_rows = [
@@ -104,6 +132,8 @@ class FakeSupabaseClient:
         self.tables = tables
         self.inserted_cart_items = []
         self.upserted_cart_items = []
+        self.insert_payloads = {}
+        self.operation_log = []
 
     def table(self, table_name):
         return FakeSupabaseQuery(self, table_name)
@@ -458,7 +488,7 @@ class ProductRoutesTestCase(unittest.TestCase):
             return_value=self.supabase,
         ):
             response = self.client.post(
-                "/order/checkout",
+                "/order/create",
                 data={
                     "recipient_name": "홍길동",
                     "phone_number": "010-123-456",
@@ -470,9 +500,79 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("휴대폰 번호를 010-0000-0000 형식으로 입력해 주세요.".encode(), response.data)
         self.assertIn("배송 주소를 5자 이상 입력해 주세요.".encode(), response.data)
+        self.assertNotIn("orders", self.supabase.insert_payloads)
+        self.assertNotIn("order_items", self.supabase.insert_payloads)
 
-    def test_checkout_dummy_payment_succeeds_without_creating_an_order(self):
-        self.supabase.tables["carts"] = [self._checkout_cart_row()]
+    def test_order_create_inserts_order_then_current_item_price_snapshots(self):
+        self.supabase.tables["carts"] = [
+            self._checkout_cart_row(quantity=2, sale_price=14900)
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ) as authenticated_client:
+            response = self.client.post(
+                "/order/create",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                    "memo": "문 앞에 놓아 주세요.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 주문이 생성되었습니다.".encode(), response.data)
+        self.assertIn("실제 결제는 진행되지 않았습니다.".encode(), response.data)
+        order_payload = self.supabase.insert_payloads["orders"][0]
+        self.assertEqual(
+            set(order_payload),
+            {
+                "profile_id",
+                "order_number",
+                "shipping_address",
+                "recipient_name",
+                "recipient_phone",
+            },
+        )
+        self.assertEqual(order_payload["profile_id"], "user-123")
+        self.assertEqual(order_payload["shipping_address"], "서울시 강남구")
+        self.assertEqual(order_payload["recipient_name"], "홍길동")
+        self.assertEqual(order_payload["recipient_phone"], "010-1234-5678")
+        self.assertRegex(order_payload["order_number"], r"^VF-[0-9A-F]{32}$")
+        self.assertEqual(
+            self.supabase.insert_payloads["order_items"],
+            [
+                {
+                    "order_id": "order-1",
+                    "product_id": self.product_id,
+                    "option_id": "option-red-m",
+                    "product_name": "테스트 상품",
+                    "color": "레드",
+                    "size": "M",
+                    "quantity": 2,
+                    "price": 14900,
+                }
+            ],
+        )
+        self.assertEqual(
+            self.supabase.operation_log,
+            [
+                ("select", "carts"),
+                ("insert", "orders"),
+                ("insert", "order_items"),
+            ],
+        )
+        authenticated_client.assert_called_once()
+
+    def test_order_create_rejects_cart_quantity_over_current_stock_without_writes(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row(stock=3, quantity=4)]
         with self.client.session_transaction() as browser_session:
             browser_session["user_id"] = "user-123"
 
@@ -484,18 +584,18 @@ class ProductRoutesTestCase(unittest.TestCase):
             return_value=self.supabase,
         ):
             response = self.client.post(
-                "/order/checkout",
+                "/order/create",
                 data={
                     "recipient_name": "홍길동",
                     "phone_number": "010-1234-5678",
                     "address": "서울시 강남구",
-                    "memo": "문 앞에 놓아 주세요.",
                 },
             )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("테스트 결제가 완료되었습니다.".encode(), response.data)
-        self.assertIn("실제 결제나 주문 저장은 진행되지 않았습니다.".encode(), response.data)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("현재 재고(3개)를 초과합니다.".encode(), response.data)
+        self.assertNotIn("orders", self.supabase.insert_payloads)
+        self.assertNotIn("order_items", self.supabase.insert_payloads)
 
     def test_dummy_payment_is_disabled_outside_debug_or_test_mode(self):
         self.supabase.tables["carts"] = [self._checkout_cart_row()]
@@ -512,7 +612,7 @@ class ProductRoutesTestCase(unittest.TestCase):
         ):
             checkout_page = self.client.get("/order/checkout")
             payment_response = self.client.post(
-                "/order/checkout",
+                "/order/create",
                 data={
                     "recipient_name": "홍길동",
                     "phone_number": "010-1234-5678",
