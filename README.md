@@ -15,6 +15,7 @@
 - `profiles`, `carts`, `orders`, `refunds`를 조회·수정하는 사용자 보호 라우트는 `app.routes.auth.get_authenticated_supabase_client()`가 반환하는 요청별 클라이언트를 사용합니다. 이 클라이언트는 `SUPABASE_PUBLISHABLE_KEY`와 해당 세션의 `Authorization: Bearer <JWT>`를 사용하며, 서버 측 refresh token으로 만료된 access token을 갱신합니다. 각 테이블에는 `auth.uid()` 기준의 RLS 정책을 적용하고 사용자 요청에서 전역 클라이언트나 `SUPABASE_SECRET_KEY`로 대체하지 않습니다. carts의 조회·추가·수정·삭제와 orders 생성 라우트는 있으나, `profiles`, `orders`, `refunds`의 나머지 CRUD 및 RLS 정책 정의는 저장소에 없습니다.
 
 - 마이페이지는 사용자 JWT와 `profile_id` 필터로 주문을 조회해 주문 번호, 상태, 결제 금액을 표시하며, 완료된 주문의 상세 페이지 링크를 제공합니다.
+- 더미 결제는 기본적으로 테스트·디버그 모드에서만 허용합니다. 테스트 전용 Azure App Service에서만 앱 설정 `DUMMY_PAYMENT_ENABLED=true`로 명시적으로 활성화할 수 있으며, 이 설정은 주문을 paid로 기록하고 재고를 차감하므로 운영 DB에서는 설정하지 마세요.
 - 체크아웃 배송지 입력은 Kakao 우편번호(Postcode) 검색으로 우편번호와 기본 주소를 선택하며, 선택한 주소와 상세 주소를 `shipping_address`로 저장합니다. 주소 검색 스크립트는 `t1.kakaocdn.net`에서 로드합니다.
 - 주문 완료 페이지는 로그인한 사용자의 `paid` 주문만 조회하며 주문번호, 배송지, 상품 목록, 상품 금액과 배송비를 표시합니다. 페이지에서 마이페이지 또는 쇼핑 계속하기로 이동할 수 있습니다.
 

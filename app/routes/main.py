@@ -38,6 +38,14 @@ def _trusted_supabase_client():
     return create_client(supabase_url, supabase_secret_key)
 
 
+def _dummy_payment_enabled():
+    return (
+        current_app.testing
+        or current_app.debug
+        or os.getenv("DUMMY_PAYMENT_ENABLED", "").lower() == "true"
+    )
+
+
 def _format_price(price):
     return "{:,}원".format(price)
 
@@ -317,7 +325,7 @@ def order_checkout():
     if any(item["stock"] == 0 for item in checkout_data["items"]):
         return redirect(url_for("main.cart"))
 
-    dummy_payment_enabled = current_app.testing or current_app.debug
+    dummy_payment_enabled = _dummy_payment_enabled()
     return render_template(
         "checkout.html",
         **checkout_data,
@@ -417,10 +425,10 @@ def create_order():
             errors=errors,
             order_created=False,
             order_number=None,
-            dummy_payment_enabled=current_app.testing or current_app.debug,
+            dummy_payment_enabled=_dummy_payment_enabled(),
         ), validation_status
 
-    if not current_app.testing and not current_app.debug:
+    if not _dummy_payment_enabled():
         message = "더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다."
         if request.is_json:
             return jsonify(success=False, message=message), 403

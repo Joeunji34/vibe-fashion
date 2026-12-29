@@ -167,6 +167,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "SESSION_FILE_DIR": self.session_dir.name,
                 "SUPABASE_URL": "https://project.example",
                 "SUPABASE_PUBLISHABLE_KEY": "test-publishable-key",
+                "DUMMY_PAYMENT_ENABLED": "",
             },
         )
         self.environment.start()
@@ -789,6 +790,42 @@ class ProductRoutesTestCase(unittest.TestCase):
         )
         self.assertEqual(payment_response.status_code, 403)
         self.assertIn("개발 및 테스트 환경에서만".encode(), payment_response.data)
+
+    def test_explicit_dummy_payment_flag_allows_test_order_outside_debug(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row()]
+        self.app.config.update(TESTING=False, DEBUG=False)
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch.dict(os.environ, {"DUMMY_PAYMENT_ENABLED": "true"}), patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=self.supabase,
+        ):
+            checkout_page = self.client.get("/order/checkout")
+            payment_response = self.client.post(
+                "/order/create",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                },
+            )
+
+        self.assertNotRegex(
+            checkout_page.get_data(as_text=True),
+            re.compile(r'<button[^>]*id="checkout-submit"[^>]*disabled'),
+        )
+        self.assertEqual(payment_response.status_code, 302)
+        self.assertEqual(
+            self.supabase.tables["orders"][0]["status"],
+            "paid",
+        )
 
     def test_add_to_cart_uses_authenticated_client_and_validates_stock(self):
         with self.client.session_transaction() as browser_session:
