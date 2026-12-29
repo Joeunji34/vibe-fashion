@@ -155,11 +155,56 @@ body {
   font-weight: 500;
 }
 
+.product-card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.product-card-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 .product-price {
   margin-bottom: 0;
   font-size: 0.9rem;
   font-weight: 600;
   transition: font-weight 180ms ease;
+}
+
+.product-detail-section {
+  min-height: 65vh;
+  padding-bottom: 8rem !important;
+}
+
+.purchase-action {
+  z-index: 1030;
+}
+
+.product-detail-image {
+  aspect-ratio: 4 / 5;
+  background: var(--paper);
+  object-fit: cover;
+}
+
+.product-detail-price {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.product-description {
+  white-space: pre-line;
+}
+
+.quantity-control {
+  max-width: 10rem;
+}
+
+.cart-item-image {
+  display: block;
+  aspect-ratio: 4 / 5;
+  background: var(--paper);
+  object-fit: cover;
 }
 
 .product-card:hover .product-price {
