@@ -13,6 +13,7 @@ class FakeSupabaseQuery:
         self.client = client
         self.table_name = table_name
         self.filters = {}
+        self.greater_than_or_equal_filters = {}
         self.not_equal_filters = {}
         self.inserted_data = None
         self.upserted_data = None
@@ -29,6 +30,10 @@ class FakeSupabaseQuery:
 
     def neq(self, column, value):
         self.not_equal_filters[column] = value
+        return self
+
+    def gte(self, column, value):
+        self.greater_than_or_equal_filters[column] = value
         return self
 
     def order(self, *_args, **_kwargs):
@@ -83,6 +88,11 @@ class FakeSupabaseQuery:
                 inserted_row = dict(requested_row)
                 if self.table_name == "orders":
                     inserted_row.setdefault("id", f"order-{len(table_rows) + 1}")
+                    inserted_row.setdefault("status", "pending")
+                    inserted_row.setdefault("total_amount", 0)
+                    inserted_row.setdefault("shipping_fee", 0)
+                elif self.table_name == "order_items":
+                    inserted_row.setdefault("id", f"order-item-{len(table_rows) + 1}")
                 table_rows.append(inserted_row)
                 inserted_rows.append(inserted_row)
             return SimpleNamespace(data=inserted_rows)
@@ -96,12 +106,19 @@ class FakeSupabaseQuery:
                 row.get(column) != value
                 for column, value in self.not_equal_filters.items()
             )
+            and all(
+                row.get(column) is not None and row.get(column) >= value
+                for column, value in self.greater_than_or_equal_filters.items()
+            )
         ]
-        if self.table_name == "carts" and self.updated_data is not None:
+        if self.updated_data is not None and self.table_name == "product_options":
+            if self.client.fail_stock_updates:
+                return SimpleNamespace(data=[])
+        if self.updated_data is not None:
             for row in filtered_rows:
                 row.update(self.updated_data)
             return SimpleNamespace(data=[{"id": row["id"]} for row in filtered_rows])
-        if self.table_name == "carts" and self.delete_requested:
+        if self.delete_requested:
             for row in filtered_rows:
                 rows.remove(row)
             return SimpleNamespace(data=[{"id": row["id"]} for row in filtered_rows])
@@ -134,6 +151,7 @@ class FakeSupabaseClient:
         self.upserted_cart_items = []
         self.insert_payloads = {}
         self.operation_log = []
+        self.fail_stock_updates = False
 
     def table(self, table_name):
         return FakeSupabaseQuery(self, table_name)
@@ -185,6 +203,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "color": "레드",
                 "size": "S",
                 "stock": 0,
+                "additional_price": 0,
             },
             {
                 "id": "option-red-m",
@@ -192,6 +211,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "color": "레드",
                 "size": "M",
                 "stock": 3,
+                "additional_price": 0,
             },
             {
                 "id": "option-blue-m",
@@ -199,6 +219,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "color": "블루",
                 "size": "M",
                 "stock": 1,
+                "additional_price": 0,
             },
         ]
         self.supabase = FakeSupabaseClient(
@@ -212,6 +233,7 @@ class ProductRoutesTestCase(unittest.TestCase):
         sale_price=None,
         quantity=1,
         product_name="테스트 상품",
+        additional_price=0,
     ):
         return {
             "id": "cart-item-1",
@@ -229,6 +251,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "color": "레드",
                 "size": "M",
                 "stock": stock,
+                "additional_price": additional_price,
             },
         }
 
@@ -503,10 +526,16 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertNotIn("orders", self.supabase.insert_payloads)
         self.assertNotIn("order_items", self.supabase.insert_payloads)
 
-    def test_order_create_inserts_order_then_current_item_price_snapshots(self):
+    def test_order_create_finalizes_order_with_current_price_and_stock(self):
         self.supabase.tables["carts"] = [
-            self._checkout_cart_row(quantity=2, sale_price=14900)
+            self._checkout_cart_row(
+                quantity=2,
+                sale_price=14900,
+                additional_price=2500,
+            )
         ]
+        self.products[0]["sale_price"] = 14900
+        self.options[1]["additional_price"] = 2500
         with self.client.session_transaction() as browser_session:
             browser_session["user_id"] = "user-123"
 
@@ -516,7 +545,10 @@ class ProductRoutesTestCase(unittest.TestCase):
         ), patch(
             "app.routes.main.get_authenticated_supabase_client",
             return_value=self.supabase,
-        ) as authenticated_client:
+        ) as authenticated_client, patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=self.supabase,
+        ) as trusted_client:
             response = self.client.post(
                 "/order/create",
                 data={
@@ -527,9 +559,8 @@ class ProductRoutesTestCase(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("테스트 주문이 생성되었습니다.".encode(), response.data)
-        self.assertIn("실제 결제는 진행되지 않았습니다.".encode(), response.data)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/order/complete/order-1")
         order_payload = self.supabase.insert_payloads["orders"][0]
         self.assertEqual(
             set(order_payload),
@@ -557,7 +588,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                     "color": "레드",
                     "size": "M",
                     "quantity": 2,
-                    "price": 14900,
+                    "price": 17400,
                 }
             ],
         )
@@ -567,9 +598,130 @@ class ProductRoutesTestCase(unittest.TestCase):
                 ("select", "carts"),
                 ("insert", "orders"),
                 ("insert", "order_items"),
+                ("select", "orders"),
+                ("select", "order_items"),
+                ("select", "products"),
+                ("select", "product_options"),
+                ("update", "product_options"),
+                ("update", "orders"),
+                ("delete", "carts"),
+                ("update", "orders"),
             ],
         )
         authenticated_client.assert_called_once()
+        trusted_client.assert_called_once()
+        self.assertEqual(self.options[1]["stock"], 1)
+        self.assertEqual(
+            self.supabase.tables["orders"][0]["total_amount"],
+            34800,
+        )
+        self.assertEqual(self.supabase.tables["orders"][0]["shipping_fee"], 3000)
+        self.assertEqual(self.supabase.tables["orders"][0]["status"], "paid")
+        self.assertIsNotNone(self.supabase.tables["orders"][0]["paid_at"])
+        self.assertEqual(self.supabase.tables["carts"], [])
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            complete_response = self.client.get(response.headers["Location"])
+        self.assertEqual(complete_response.status_code, 200)
+        self.assertIn("주문이 완료되었습니다".encode(), complete_response.data)
+        self.assertIn("34,800원".encode(), complete_response.data)
+
+    def test_order_create_stops_if_conditional_stock_update_fails(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row(quantity=2)]
+        self.supabase.fail_stock_updates = True
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/order/create",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("재고가 변경되어 주문을 완료하지 못했습니다.".encode(), response.data)
+        self.assertEqual(self.supabase.tables["orders"][0]["status"], "pending")
+        self.assertEqual(self.supabase.tables["orders"][0]["total_amount"], 0)
+        self.assertEqual(self.supabase.tables["carts"][0]["id"], "cart-item-1")
+        self.assertEqual(self.options[1]["stock"], 3)
+
+    def test_order_create_revalidates_current_stock_before_deducting(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row(quantity=2)]
+        self.options[1]["stock"] = 1
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/order/create",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("재고가 부족합니다(현재 1개)".encode(), response.data)
+        self.assertEqual(self.options[1]["stock"], 1)
+        self.assertEqual(self.supabase.tables["orders"][0]["status"], "pending")
+        self.assertEqual(self.supabase.tables["carts"][0]["id"], "cart-item-1")
+        self.assertNotIn(("update", "product_options"), self.supabase.operation_log)
+
+    def test_order_complete_does_not_expose_another_users_order(self):
+        self.supabase.tables["orders"] = [
+            {
+                "id": "other-order",
+                "profile_id": "another-user",
+                "status": "paid",
+                "order_number": "VF-OTHER",
+                "total_amount": 1000,
+                "shipping_fee": 0,
+                "paid_at": "2025-01-01T00:00:00+00:00",
+            }
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/order/complete/other-order")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("주문을 찾을 수 없습니다.".encode(), response.data)
 
     def test_order_create_rejects_cart_quantity_over_current_stock_without_writes(self):
         self.supabase.tables["carts"] = [self._checkout_cart_row(stock=3, quantity=4)]

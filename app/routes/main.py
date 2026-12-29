@@ -1,7 +1,9 @@
 import os
 import re
 import uuid
+from datetime import datetime, timezone
 
+import httpx
 from flask import (
     Blueprint,
     current_app,
@@ -12,6 +14,7 @@ from flask import (
     session,
     url_for,
 )
+from postgrest.exceptions import APIError
 from supabase import create_client
 
 from app.routes.auth import get_authenticated_supabase_client, login_required
@@ -27,8 +30,23 @@ def _public_supabase_client():
     return create_client(supabase_url, supabase_key)
 
 
+def _trusted_supabase_client():
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_secret_key = os.getenv("SUPABASE_SECRET_KEY")
+    if not supabase_url or not supabase_secret_key:
+        raise RuntimeError("Supabase 신뢰된 서버 환경 변수가 설정되지 않았습니다.")
+    return create_client(supabase_url, supabase_secret_key)
+
+
 def _format_price(price):
     return "{:,}원".format(price)
+
+
+def _unit_price(product, option):
+    base_price = (
+        product["price"] if product["sale_price"] is None else product["sale_price"]
+    )
+    return base_price + (option.get("additional_price") or 0)
 
 
 def _product_for_display(product):
@@ -48,7 +66,7 @@ def _checkout_cart_data(client, profile_id):
         .select(
             "id, product_id, option_id, quantity, "
             "products!carts_product_id_fkey(name, thumbnail_url, price, sale_price), "
-            "product_options!cart_option_product_fk(color, size, stock)"
+            "product_options!cart_option_product_fk(color, size, stock, additional_price)"
         )
         .eq("profile_id", profile_id)
         .order("created_at", desc=True)
@@ -62,16 +80,13 @@ def _checkout_cart_data(client, profile_id):
     for item in response.data:
         product = item["products"]
         option = item["product_options"]
-        unit_price = (
-            product["price"]
-            if product["sale_price"] is None
-            else product["sale_price"]
-        )
+        unit_price = _unit_price(product, option)
         line_total = unit_price * item["quantity"]
         subtotal += line_total
         items.append(
             {
                 "product_id": item["product_id"],
+                "cart_id": item["id"],
                 "option_id": item["option_id"],
                 "product_name": product["name"],
                 "thumbnail_url": product["thumbnail_url"],
@@ -220,7 +235,7 @@ def cart():
         .select(
             "id, product_id, option_id, quantity, "
             "products!carts_product_id_fkey(name, thumbnail_url, price, sale_price), "
-            "product_options!cart_option_product_fk(color, size, stock)"
+            "product_options!cart_option_product_fk(color, size, stock, additional_price)"
         )
         .eq("profile_id", session["user_id"])
         .order("created_at", desc=True)
@@ -249,11 +264,7 @@ def cart():
                 ),
             )
         available_options = available_options_by_product[product_id]
-        unit_price = (
-            product["price"]
-            if product["sale_price"] is None
-            else product["sale_price"]
-        )
+        unit_price = _unit_price(product, option)
         line_total = unit_price * item["quantity"]
         total_price += line_total
         stock = option["stock"]
@@ -412,23 +423,44 @@ def create_order():
             dummy_payment_enabled=False,
         ), 403
 
-    order_number = f"VF-{uuid.uuid4().hex.upper()}"
-    order_response = (
-        client.table("orders")
-        .insert(
-            {
-                "profile_id": session["user_id"],
-                "order_number": order_number,
-                "shipping_address": form_values["address"],
-                "recipient_name": form_values["recipient_name"],
-                "recipient_phone": form_values["phone_number"],
-            }
+    def order_failure(message, status):
+        if request.is_json:
+            return jsonify(success=False, message=message), status
+        return (
+            render_template(
+                "checkout.html",
+                **checkout_data,
+                form_values=form_values,
+                errors={"payment": message},
+                order_created=False,
+                order_number=None,
+                dummy_payment_enabled=True,
+            ),
+            status,
         )
-        .select("id, order_number")
-        .execute()
-    )
+
+    order_number = f"VF-{uuid.uuid4().hex.upper()}"
+    try:
+        order_response = (
+            client.table("orders")
+            .insert(
+                {
+                    "profile_id": session["user_id"],
+                    "order_number": order_number,
+                    "shipping_address": form_values["address"],
+                    "recipient_name": form_values["recipient_name"],
+                    "recipient_phone": form_values["phone_number"],
+                }
+            )
+            .select("id, order_number")
+            .execute()
+        )
+    except (APIError, httpx.HTTPError):
+        current_app.logger.exception("사용자 권한 주문 INSERT 실패")
+        return order_failure("주문을 생성하지 못했습니다.", 502)
     if not order_response.data or not order_response.data[0].get("id"):
-        raise RuntimeError("주문 생성 후 주문 ID를 확인할 수 없습니다.")
+        current_app.logger.error("주문 INSERT 응답에 주문 ID가 없습니다.")
+        return order_failure("주문을 생성하지 못했습니다.", 502)
 
     order_id = order_response.data[0]["id"]
     order_items = [
@@ -444,25 +476,226 @@ def create_order():
         }
         for item in checkout_data["items"]
     ]
-    client.table("order_items").insert(order_items).execute()
-
-    if request.is_json:
-        return (
-            jsonify(
-                success=True,
-                message="주문이 생성되었습니다.",
-                order_number=order_number,
-            ),
-            201,
+    try:
+        order_items_response = (
+            client.table("order_items")
+            .insert(order_items)
+            .select("id, order_id")
+            .execute()
         )
+    except (APIError, httpx.HTTPError):
+        current_app.logger.exception("사용자 권한 order_items INSERT 실패")
+        return order_failure(
+            "주문 항목 저장에 실패했습니다. 생성된 주문은 자동으로 취소되지 않았습니다.",
+            502,
+        )
+    if len(order_items_response.data or []) != len(order_items):
+        current_app.logger.error("order_items INSERT 응답 행 수가 일치하지 않습니다.")
+        return order_failure(
+            "주문 항목 저장에 실패했습니다. 생성된 주문은 자동으로 취소되지 않았습니다.",
+            502,
+        )
+
+    try:
+        trusted_client = _trusted_supabase_client()
+        owned_order_response = (
+            trusted_client.table("orders")
+            .select("id, profile_id, status")
+            .eq("id", order_id)
+            .eq("profile_id", session["user_id"])
+            .eq("status", "pending")
+            .limit(1)
+            .execute()
+        )
+        if not owned_order_response.data:
+            return order_failure("주문을 확인할 수 없습니다.", 409)
+
+        order_items_response = (
+            trusted_client.table("order_items")
+            .select("id, order_id, product_id, option_id, quantity")
+            .eq("order_id", order_id)
+            .execute()
+        )
+        if len(order_items_response.data or []) != len(order_items):
+            return order_failure("주문 상품을 확인할 수 없습니다.", 409)
+
+        subtotal = 0
+        stock_requirements = {}
+        for order_item in order_items_response.data:
+            quantity = order_item["quantity"]
+            if (
+                isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity < 1
+            ):
+                return order_failure("주문 수량을 확인할 수 없습니다.", 409)
+
+            product_response = (
+                trusted_client.table("products")
+                .select("price, sale_price")
+                .eq("id", order_item["product_id"])
+                .limit(1)
+                .execute()
+            )
+            option_response = (
+                trusted_client.table("product_options")
+                .select("id, product_id, stock, additional_price")
+                .eq("id", order_item["option_id"])
+                .eq("product_id", order_item["product_id"])
+                .limit(1)
+                .execute()
+            )
+            if not product_response.data or not option_response.data:
+                return order_failure("주문 상품 또는 옵션을 확인할 수 없습니다.", 409)
+
+            product = product_response.data[0]
+            option = option_response.data[0]
+            stock_requirements.setdefault(
+                option["id"],
+                {"stock": option["stock"], "quantity": 0},
+            )
+            stock_requirements[option["id"]]["quantity"] += quantity
+            subtotal += _unit_price(product, option) * quantity
+
+        for stock_requirement in stock_requirements.values():
+            if stock_requirement["quantity"] > stock_requirement["stock"]:
+                return order_failure(
+                    f"재고가 부족합니다(현재 {stock_requirement['stock']}개)",
+                    409,
+                )
+
+        for option_id, stock_requirement in stock_requirements.items():
+            stock_response = (
+                trusted_client.table("product_options")
+                .update(
+                    {
+                        "stock": stock_requirement["stock"]
+                        - stock_requirement["quantity"]
+                    }
+                )
+                .eq("id", option_id)
+                .eq("stock", stock_requirement["stock"])
+                .gte("stock", stock_requirement["quantity"])
+                .select("id")
+                .execute()
+            )
+            if len(stock_response.data or []) != 1:
+                return order_failure(
+                    "재고가 변경되어 주문을 완료하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
+                    409,
+                )
+
+        shipping_fee = 3000 if subtotal < 50000 else 0
+        amount_response = (
+            trusted_client.table("orders")
+            .update(
+                {
+                    "total_amount": subtotal,
+                    "shipping_fee": shipping_fee,
+                }
+            )
+            .eq("id", order_id)
+            .eq("profile_id", session["user_id"])
+            .eq("status", "pending")
+            .select("id")
+            .execute()
+        )
+        if len(amount_response.data or []) != 1:
+            return order_failure(
+                "주문 금액을 저장하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
+                409,
+            )
+
+        for item in checkout_data["items"]:
+            cart_delete_response = (
+                trusted_client.table("carts")
+                .delete()
+                .eq("id", item["cart_id"])
+                .eq("profile_id", session["user_id"])
+                .select("id")
+                .execute()
+            )
+            if len(cart_delete_response.data or []) != 1:
+                return order_failure(
+                    "장바구니 정리에 실패했습니다. 일부 변경은 자동 취소되지 않습니다.",
+                    409,
+                )
+
+        paid_response = (
+            trusted_client.table("orders")
+            .update(
+                {
+                    "status": "paid",
+                    "paid_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            .eq("id", order_id)
+            .eq("profile_id", session["user_id"])
+            .eq("status", "pending")
+            .select("id")
+            .execute()
+        )
+        if len(paid_response.data or []) != 1:
+            return order_failure(
+                "결제 완료 상태를 저장하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
+                409,
+            )
+    except (APIError, httpx.HTTPError, RuntimeError):
+        current_app.logger.exception("주문 최종 처리 실패")
+        return order_failure(
+            "주문 처리 요청이 실패했습니다. 일부 변경은 자동 취소되지 않습니다.",
+            502,
+        )
+
+    return redirect(url_for("main.order_complete", order_id=order_id))
+
+
+@main.route("/order/complete/<order_id>")
+@login_required
+def order_complete(order_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    order_response = (
+        client.table("orders")
+        .select("id, order_number, total_amount, shipping_fee, paid_at")
+        .eq("id", order_id)
+        .eq("profile_id", session["user_id"])
+        .eq("status", "paid")
+        .limit(1)
+        .execute()
+    )
+    if not order_response.data:
+        return render_template(
+            "product_error.html",
+            message="주문을 찾을 수 없습니다.",
+        ), 404
+
+    items_response = (
+        client.table("order_items")
+        .select("product_name, color, size, quantity, price")
+        .eq("order_id", order_id)
+        .execute()
+    )
+    order = order_response.data[0]
+    items = [
+        {
+            **item,
+            "unit_price_display": _format_price(item["price"]),
+            "line_total_display": _format_price(item["price"] * item["quantity"]),
+        }
+        for item in (items_response.data or [])
+    ]
     return render_template(
-        "checkout.html",
-        **checkout_data,
-        form_values=form_values,
-        errors={},
-        order_created=True,
-        order_number=order_number,
-        dummy_payment_enabled=True,
+        "order_complete.html",
+        order=order,
+        items=items,
+        subtotal_display=_format_price(order["total_amount"]),
+        shipping_fee_display=_format_price(order["shipping_fee"]),
+        grand_total_display=_format_price(
+            order["total_amount"] + order["shipping_fee"]
+        ),
     )
 
 
@@ -545,7 +778,7 @@ def update_cart_item(cart_id):
     )
     option_result = (
         client.table("product_options")
-        .select("id, product_id, color, size, stock")
+        .select("id, product_id, color, size, stock, additional_price")
         .eq("id", option_id)
         .eq("product_id", cart_item["product_id"])
         .limit(1)
@@ -576,9 +809,7 @@ def update_cart_item(cart_id):
         return jsonify(success=False, message="상품을 찾을 수 없습니다."), 404
 
     product = product_result.data[0]
-    unit_price = (
-        product["price"] if product["sale_price"] is None else product["sale_price"]
-    )
+    unit_price = _unit_price(product, option)
     subtotal = unit_price * quantity
     target_result = None
     if option_id != cart_item["option_id"]:
