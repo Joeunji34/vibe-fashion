@@ -1,19 +1,22 @@
 import os
 import secrets
+import time
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 
 from flask import (
     Blueprint,
     current_app,
+    g,
     redirect,
     render_template,
     request,
     session,
     url_for,
 )
+from supabase.lib.client_options import SyncClientOptions
 from supabase import create_client
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthApiError, AuthError
 
 
 auth = Blueprint("auth", __name__)
@@ -34,7 +37,8 @@ ERROR_MESSAGES = {
     "callback_failed": "소셜 로그인 인증에 실패했습니다. 다시 시도해 주세요.",
     "provider_email_missing": "소셜 계정의 이메일을 Supabase에서 확인하지 못했습니다. Microsoft 로그인이라면 Entra 앱 등록의 Token configuration에서 ID 토큰에 email 선택 클레임을 추가하고, 계정에 이메일 주소가 있는지 확인해 주세요.",
     "login_required": "로그인이 필요한 서비스입니다.",
-    "logout_revocation_failed": "현재 브라우저에서는 로그아웃되었습니다. Supabase 세션 폐기에 실패했습니다.",
+    "session_expired": "로그인이 만료되었습니다. 계속 이용하려면 다시 로그인해 주세요.",
+    "logout_revocation_failed": "브라우저에서는 로그아웃되었습니다. Supabase 세션 폐기에 실패했습니다. 다시 로그인해 주세요.",
     "reset_link_invalid": "비밀번호 재설정 링크가 유효하지 않거나 만료되었습니다.",
     "reset_session_missing": "재설정 요청 정보가 만료되었거나 찾을 수 없습니다. 비밀번호 재설정 메일을 다시 요청해 주세요.",
     "password_mismatch": "비밀번호와 비밀번호 확인이 일치하지 않습니다.",
@@ -49,6 +53,7 @@ SUCCESS_MESSAGES = {
     "recovery_email_sent": "계정이 존재하는 경우 비밀번호 재설정 메일을 보냈습니다.",
     "recovery_verified": "새 비밀번호를 입력해 주세요.",
     "password_reset_success": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
+    "logout_success": "로그아웃되었습니다. 계속 이용하려면 다시 로그인해 주세요.",
 }
 
 
@@ -73,11 +78,20 @@ def _query_alert() -> dict[str, str] | None:
     return None
 
 
-def _supabase_client():
+def _supabase_client(access_token: str | None = None):
     supabase_url = os.getenv("SUPABASE_URL")
     publishable_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     if not supabase_url or not publishable_key:
         raise RuntimeError("Supabase 인증 환경 변수가 설정되지 않았습니다.")
+    if access_token:
+        return create_client(
+            supabase_url,
+            publishable_key,
+            SyncClientOptions(
+                headers={"Authorization": f"Bearer {access_token}"},
+                auto_refresh_token=False,
+            ),
+        )
     return create_client(supabase_url, publishable_key)
 
 
@@ -98,6 +112,54 @@ def _store_auth_session(response: Any) -> bool:
     session["refresh_token"] = auth_session.refresh_token
     session["expires_at"] = auth_session.expires_at
     return True
+
+
+def get_authenticated_supabase_client() -> Any | None:
+    """현재 요청 사용자의 JWT가 적용된 Supabase 클라이언트를 반환합니다."""
+    client = getattr(g, "supabase_user_client", None)
+    if client is not None:
+        return client
+
+    if not session.get("user_id"):
+        return None
+
+    access_token = session.get("access_token")
+    refresh_token = session.get("refresh_token")
+    if not access_token or not refresh_token:
+        session.clear()
+        return None
+
+    try:
+        expires_at = float(session.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        expires_at = 0
+
+    if expires_at <= time.time() + 30:
+        try:
+            response = _supabase_client().auth.refresh_session(refresh_token)
+        except AuthError:
+            current_app.logger.warning("Supabase 세션 갱신에 실패했습니다.")
+            session.clear()
+            return None
+
+        refreshed_session = response.session
+        if (
+            refreshed_session is None
+            or not refreshed_session.access_token
+            or not refreshed_session.refresh_token
+        ):
+            current_app.logger.warning("Supabase 세션 갱신 응답에 세션이 없습니다.")
+            session.clear()
+            return None
+
+        access_token = refreshed_session.access_token
+        session["access_token"] = access_token
+        session["refresh_token"] = refreshed_session.refresh_token
+        session["expires_at"] = refreshed_session.expires_at
+
+    client = _supabase_client(access_token)
+    g.supabase_user_client = client
+    return client
 
 
 def _store_pkce_verifier(client: Any, state: str | None = None) -> None:
@@ -131,7 +193,7 @@ def _exchange_pkce_code(code: str, state: str) -> Any | None:
     return response
 
 
-def _auth_error_code(error: AuthApiError) -> str:
+def _auth_error_code(error: AuthError) -> str:
     return str(error.code or "")
 
 
@@ -140,6 +202,12 @@ def login_required(view: F) -> F:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         if not session.get("user_id"):
             return redirect(url_for("auth.login", error="login_required"))
+        try:
+            if get_authenticated_supabase_client() is None:
+                return redirect(url_for("auth.login", error="session_expired"))
+        except RuntimeError:
+            current_app.logger.exception("Supabase 인증 설정을 확인할 수 없습니다.")
+            return redirect(url_for("auth.login", error="service_unavailable"))
         return view(*args, **kwargs)
 
     return cast(F, wrapped)
@@ -368,11 +436,17 @@ def reset_password():
         )
 
     try:
-        client = _supabase_client()
-        client.auth.set_session(
-            session["access_token"],
-            session["refresh_token"],
-        )
+        client = get_authenticated_supabase_client()
+        if client is None:
+            return redirect(url_for("auth.login", error="session_expired"))
+        try:
+            client.auth.set_session(
+                session["access_token"],
+                session["refresh_token"],
+            )
+        except AuthError:
+            session.clear()
+            return redirect(url_for("auth.login", error="session_expired"))
         client.auth.update_user({"password": password})
     except AuthApiError:
         return redirect(
@@ -472,14 +546,14 @@ def logout():
 
     try:
         if access_token and refresh_token:
-            client = _supabase_client()
+            client = _supabase_client(access_token)
             client.auth.set_session(access_token, refresh_token)
             client.auth.sign_out({"scope": "local"})
-    except AuthApiError as error:
+    except AuthError as error:
         current_app.logger.warning(
             "Supabase 로그아웃 세션 폐기 실패 (code=%s, status=%s)",
             _auth_error_code(error) or "unknown",
-            error.status,
+            getattr(error, "status", "unknown"),
         )
         revocation_failed = True
     finally:
@@ -487,4 +561,4 @@ def logout():
 
     if revocation_failed:
         return redirect(url_for("auth.login", error="logout_revocation_failed"))
-    return redirect(url_for("main.home"))
+    return redirect(url_for("auth.login", success="logout_success"))

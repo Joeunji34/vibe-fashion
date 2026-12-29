@@ -11,6 +11,7 @@
 - 프로젝트 팀 외 이메일 주소로 인증 메일을 보내려면 Supabase Auth의 SMTP 설정에 Custom SMTP를 구성해야 합니다. Supabase 기본 발송은 테스트용으로 제한됩니다.
 - `SESSION_FILE_DIR`은 Flask 세션과 1시간 유효한 PKCE 검증기 파일을 함께 저장하므로 소스 저장소 외부의 지속 가능한 경로로 설정합니다. Azure App Service에서는 운영체제에 맞는 영구 경로를 사용하고, 여러 인스턴스로 확장하기 전에는 공유 세션 저장소로 전환해야 합니다.
 - Unix 계열에서는 세션 디렉터리와 파일 권한을 각각 `0700`, `0600`으로 제한합니다. Windows에서는 `SESSION_FILE_DIR`에 해당하는 디렉터리 ACL을 앱 실행 계정만 접근하도록 설정합니다. 브라우저 쿠키에는 세션 ID만 저장되며 Supabase 토큰은 저장되지 않습니다.
+- `profiles`, `carts`, `orders`, `refunds`를 조회·수정하는 보호된 라우트는 `app.routes.auth.get_authenticated_supabase_client()`가 반환하는 요청별 클라이언트를 사용합니다. 이 클라이언트는 `SUPABASE_PUBLISHABLE_KEY`와 해당 세션의 `Authorization: Bearer <JWT>`를 사용하며, 서버 측 refresh token으로 만료된 access token을 갱신합니다. 각 테이블에는 `auth.uid()` 기준의 RLS 정책을 적용하고 사용자 요청에서 전역 클라이언트나 `SUPABASE_SECRET_KEY`로 대체하지 않습니다. 현재 저장소에는 이 네 테이블의 CRUD 라우트나 RLS 정책 정의가 없습니다.
 
 ### Supabase 확인 이메일 템플릿
 Supabase Dashboard의 **Authentication → Email Templates → Confirm signup**에서 HTML 본문에 실제 링크를 포함해야 합니다. Markdown 문구만 넣으면 메일에 클릭 가능한 인증 링크가 생성되지 않습니다.

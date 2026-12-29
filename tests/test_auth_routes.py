@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -61,6 +62,33 @@ class AuthRoutesTestCase(unittest.TestCase):
         )
         page = self.client.get(response.headers["Location"])
         self.assertIn("이메일 인증이 완료되지 않았습니다".encode(), page.data)
+
+    def test_email_login_stores_tokens_in_server_session(self):
+        auth_client = SimpleNamespace(
+            sign_in_with_password=unittest.mock.Mock(
+                return_value=self.auth_response()
+            )
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=auth_client),
+        ):
+            response = self.client.post(
+                "/auth/login",
+                data={"email": "shopper@example.com", "password": "password123"},
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?success=login_success",
+        )
+        cookie = self.client.get_cookie("session")
+        self.assertIsNotNone(cookie)
+        self.assertNotIn("server-access-token", cookie.value)
+        self.assertNotIn("server-refresh-token", cookie.value)
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["access_token"], "server-access-token")
+            self.assertEqual(auth_session["refresh_token"], "server-refresh-token")
 
     def test_signup_sets_email_confirmation_redirect(self):
         sign_up = unittest.mock.Mock()
@@ -218,6 +246,11 @@ class AuthRoutesTestCase(unittest.TestCase):
         cookie = self.client.get_cookie("session")
         self.assertIsNotNone(cookie)
         self.assertNotIn("server-access-token", cookie.value)
+        self.assertNotIn("server-refresh-token", cookie.value)
+        set_cookie = response.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
+        self.assertIn("Secure", set_cookie)
         with self.client.session_transaction() as auth_session:
             self.assertEqual(auth_session["user_id"], "user-123")
             self.assertEqual(auth_session["access_token"], "server-access-token")
@@ -505,6 +538,87 @@ class AuthRoutesTestCase(unittest.TestCase):
             response.headers["Location"], "/auth/login?error=login_required"
         )
 
+    def test_expired_access_token_refreshes_server_session(self):
+        refreshed_session = SimpleNamespace(
+            access_token="renewed-access-token",
+            refresh_token="renewed-refresh-token",
+            expires_at=int(time.time()) + 3600,
+        )
+        refresh_auth = SimpleNamespace(
+            refresh_session=unittest.mock.Mock(
+                return_value=SimpleNamespace(session=refreshed_session)
+            )
+        )
+        with self.client.session_transaction() as auth_session:
+            auth_session["user_id"] = "user-123"
+            auth_session["user_email"] = "shopper@example.com"
+            auth_session["access_token"] = "expired-access-token"
+            auth_session["refresh_token"] = "old-refresh-token"
+            auth_session["expires_at"] = int(time.time()) - 1
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            side_effect=[
+                SimpleNamespace(auth=refresh_auth),
+                SimpleNamespace(),
+            ],
+        ) as create_supabase_client:
+            response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        refresh_auth.refresh_session.assert_called_once_with("old-refresh-token")
+        self.assertEqual(
+            create_supabase_client.call_args_list[1].args,
+            ("renewed-access-token",),
+        )
+        with self.client.session_transaction() as auth_session:
+            self.assertEqual(auth_session["access_token"], "renewed-access-token")
+            self.assertEqual(auth_session["refresh_token"], "renewed-refresh-token")
+
+    def test_refresh_failure_clears_session_and_prompts_for_login(self):
+        refresh_auth = SimpleNamespace(
+            refresh_session=unittest.mock.Mock(
+                side_effect=AuthApiError(
+                    "Invalid refresh token", 400, "refresh_token_not_found"
+                )
+            )
+        )
+        with self.client.session_transaction() as auth_session:
+            auth_session["user_id"] = "user-123"
+            auth_session["access_token"] = "expired-access-token"
+            auth_session["refresh_token"] = "invalid-refresh-token"
+            auth_session["expires_at"] = int(time.time()) - 1
+
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=refresh_auth),
+        ):
+            response = self.client.get("/mypage")
+
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=session_expired"
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn("다시 로그인해 주세요".encode(), login_page.data)
+        with self.client.session_transaction() as auth_session:
+            self.assertNotIn("user_id", auth_session)
+            self.assertNotIn("access_token", auth_session)
+            self.assertNotIn("refresh_token", auth_session)
+
+    def test_authenticated_supabase_client_uses_publishable_key_and_user_bearer(self):
+        with patch("app.routes.auth.create_client") as create_client:
+            from app.routes.auth import _supabase_client
+
+            _supabase_client("user-access-jwt")
+
+        args = create_client.call_args.args
+        self.assertEqual(args[0], "https://project.example")
+        self.assertEqual(args[1], "test-publishable-key")
+        self.assertEqual(
+            args[2].headers,
+            {"Authorization": "Bearer user-access-jwt"},
+        )
+
     def test_homepage_shows_auth_links_for_anonymous_users(self):
         query = unittest.mock.Mock()
         query.select.return_value = query
@@ -520,6 +634,10 @@ class AuthRoutesTestCase(unittest.TestCase):
 
         with self.client.session_transaction() as auth_session:
             auth_session["user_id"] = "user-123"
+            auth_session["user_email"] = "shopper@example.com"
+            auth_session["access_token"] = "server-access-token"
+            auth_session["refresh_token"] = "server-refresh-token"
+            auth_session["expires_at"] = int(time.time()) + 3600
         with patch("app.routes.main.create_client") as create_client:
             create_client.return_value.table.return_value = query
             signed_in_response = self.client.get("/")
@@ -549,7 +667,10 @@ class AuthRoutesTestCase(unittest.TestCase):
         ):
             response = self.client.get("/auth/logout")
 
-        self.assertEqual(response.headers["Location"], "/")
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?success=logout_success",
+        )
         auth_client.set_session.assert_called_once_with(
             "server-access-token", "server-refresh-token"
         )
