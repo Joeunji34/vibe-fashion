@@ -281,7 +281,19 @@ class AuthRoutesTestCase(unittest.TestCase):
             auth_client.verify_otp.call_args.args[0],
             {"token_hash": "one-time-token", "type": "email"},
         )
-        mypage = self.client.get(response.headers["Location"])
+        profile_query = unittest.mock.Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[])
+        profile_client = SimpleNamespace(
+            table=unittest.mock.Mock(return_value=profile_query)
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=profile_client,
+        ):
+            mypage = self.client.get(response.headers["Location"])
         self.assertEqual(mypage.status_code, 200)
         self.assertIn(b"shopper@example.com", mypage.data)
 
@@ -561,6 +573,36 @@ class AuthRoutesTestCase(unittest.TestCase):
             response.headers["Location"], "/auth/login?error=login_required"
         )
 
+    def test_mypage_displays_profile_and_empty_order_tabs(self):
+        profile = {
+            "name": "홍길동",
+            "email": "shopper@example.com",
+            "phone": "010-1234-5678",
+        }
+        query = unittest.mock.Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = SimpleNamespace(data=[profile])
+        client = SimpleNamespace(table=unittest.mock.Mock(return_value=query))
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+                auth_session["user_email"] = "shopper@example.com"
+            response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("홍길동".encode(), response.data)
+        self.assertIn("shopper@example.com".encode(), response.data)
+        self.assertIn("010-1234-5678".encode(), response.data)
+        self.assertIn("아직 주문 내역이 없습니다".encode(), response.data)
+        self.assertIn("아직 환불 내역이 없습니다".encode(), response.data)
+        query.select.assert_called_once_with("name, email, phone")
+        query.eq.assert_called_once_with("id", "user-123")
+
     def test_expired_access_token_refreshes_server_session(self):
         refreshed_session = SimpleNamespace(
             access_token="renewed-access-token",
@@ -579,11 +621,19 @@ class AuthRoutesTestCase(unittest.TestCase):
             auth_session["refresh_token"] = "old-refresh-token"
             auth_session["expires_at"] = int(time.time()) - 1
 
+        profile_query = unittest.mock.Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[])
+        profile_client = SimpleNamespace(
+            table=unittest.mock.Mock(return_value=profile_query)
+        )
         with patch(
             "app.routes.auth._supabase_client",
             side_effect=[
                 SimpleNamespace(auth=refresh_auth),
-                SimpleNamespace(),
+                profile_client,
             ],
         ) as create_supabase_client:
             response = self.client.get("/mypage")
@@ -671,7 +721,19 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertNotIn(
             'href="/auth/login">로그인</a>'.encode(), signed_in_response.data
         )
-        mypage = self.client.get("/mypage")
+        profile_query = unittest.mock.Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[])
+        profile_client = SimpleNamespace(
+            table=unittest.mock.Mock(return_value=profile_query)
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=profile_client,
+        ):
+            mypage = self.client.get("/mypage")
         self.assertIn('href="/auth/logout"'.encode(), mypage.data)
 
     def test_logout_revokes_local_supabase_session_and_clears_flask_session(self):
