@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -235,7 +236,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                     "price": 12000,
                     "sale_price": 0,
                 },
-                "product_options": {"color": "레드", "size": "M"},
+                "product_options": {"color": "레드", "size": "M", "stock": 3},
             }
         ]
         with self.client.session_transaction() as browser_session:
@@ -261,10 +262,96 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn('data-cart-color'.encode(), response.data)
         self.assertIn('data-cart-size'.encode(), response.data)
         self.assertIn("변경 저장".encode(), response.data)
+        self.assertIn('data-quantity-step="-1"'.encode(), response.data)
+        self.assertIn('data-quantity-step="1"'.encode(), response.data)
+        self.assertIn('data-checkout-url="/order/checkout"'.encode(), response.data)
         self.assertIn(
             "이 상품을 장바구니에서 삭제하시겠습니까?".encode(), response.data
         )
         self.assertIn('data-cart-delete'.encode(), response.data)
+
+    def test_cart_disables_checkout_and_quantity_steps_for_sold_out_items(self):
+        self.supabase.tables["carts"] = [
+            {
+                "id": "cart-item-1",
+                "profile_id": "user-123",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 1,
+                "products": {
+                    "name": "테스트 상품",
+                    "thumbnail_url": None,
+                    "price": 12000,
+                    "sale_price": 0,
+                },
+                "product_options": {
+                    "color": "레드",
+                    "size": "M",
+                    "stock": 0,
+                },
+            }
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/cart")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("품절됨", html)
+        self.assertIn("품절된 상품이 있어 주문할 수 없습니다.", html)
+        self.assertRegex(
+            html,
+            re.compile(r'<button[^>]*data-quantity-step="-1"[^>]*disabled'),
+        )
+        self.assertRegex(
+            html,
+            re.compile(r'<button[^>]*id="cart-checkout"[^>]*disabled'),
+        )
+
+    def test_cart_shipping_is_free_at_exactly_fifty_thousand_won(self):
+        self.supabase.tables["carts"] = [
+            {
+                "id": "cart-item-1",
+                "profile_id": "user-123",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 5,
+                "products": {
+                    "name": "정가 상품",
+                    "thumbnail_url": None,
+                    "price": 10000,
+                    "sale_price": None,
+                },
+                "product_options": {
+                    "color": "레드",
+                    "size": "M",
+                    "stock": 5,
+                },
+            }
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/cart")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("50,000원".encode(), response.data)
+        self.assertIn(">무료</span>".encode(), response.data)
 
     def test_add_to_cart_uses_authenticated_client_and_validates_stock(self):
         with self.client.session_transaction() as browser_session:
@@ -460,6 +547,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "option_id": "option-red-m",
                 "color": "레드",
                 "size": "M",
+                "stock": 3,
                 "quantity": 2,
                 "subtotal": 0,
             },
@@ -586,6 +674,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "option_id": "option-blue-m",
                 "color": "블루",
                 "size": "M",
+                "stock": 1,
                 "quantity": 1,
                 "subtotal": 0,
             },
@@ -634,6 +723,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 "option_id": "option-blue-m",
                 "color": "블루",
                 "size": "M",
+                "stock": 1,
                 "quantity": 1,
                 "subtotal": 0,
             },

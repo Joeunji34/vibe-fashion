@@ -24,7 +24,7 @@
       {% if items %}
       <div class="row g-3" id="cart-items">
         {% for item in items %}
-        <div class="col-12" data-cart-item data-cart-item-id="{{ item.id }}" data-option-id="{{ item.option_id }}" data-line-total="{{ item.line_total }}" data-unit-price="{{ item.unit_price }}">
+        <div class="col-12" data-cart-item data-cart-item-id="{{ item.id }}" data-option-id="{{ item.option_id }}" data-line-total="{{ item.line_total }}" data-unit-price="{{ item.unit_price }}" data-stock="{{ item.stock }}">
           <article class="card border-0 shadow-sm">
             <div class="row g-0 align-items-center">
               <div class="col-4 col-sm-3 col-md-2">
@@ -32,7 +32,10 @@
               </div>
               <div class="col-8 col-sm-9 col-md-10">
                 <div class="card-body">
-                  <h2 class="h5">{{ item.product_name }}</h2>
+                  <div class="d-flex align-items-center gap-2 mb-2">
+                    <h2 class="h5 mb-0">{{ item.product_name }}</h2>
+                    <span class="badge text-bg-danger {% if item.stock > 0 %}d-none{% endif %}" data-stock-badge>품절됨</span>
+                  </div>
                   <div class="row g-2 align-items-end mb-3">
                     <div class="col-auto">
                       <label class="form-label small mb-1" for="cart-color-{{ item.id }}">색상</label>
@@ -57,16 +60,32 @@
                     </div>
                     <div class="col-auto">
                       <label class="form-label small mb-1" for="cart-quantity-{{ item.id }}">수량</label>
-                      <input
-                        class="form-control form-control-sm"
-                        style="width: 5rem"
-                        id="cart-quantity-{{ item.id }}"
-                        type="number"
-                        min="1"
-                        step="1"
-                        value="{{ item.quantity }}"
-                        data-cart-quantity
-                      >
+                      <div class="input-group input-group-sm" style="width: 8.5rem">
+                        <button
+                          class="btn btn-outline-secondary"
+                          type="button"
+                          data-quantity-step="-1"
+                          aria-label="수량 줄이기"
+                          {% if item.stock == 0 or item.quantity <= 1 %}disabled{% endif %}
+                        >−</button>
+                        <input
+                          class="form-control text-center"
+                          id="cart-quantity-{{ item.id }}"
+                          type="number"
+                          min="1"
+                          step="1"
+                          value="{{ item.quantity }}"
+                          data-cart-quantity
+                          aria-label="수량"
+                        >
+                        <button
+                          class="btn btn-outline-secondary"
+                          type="button"
+                          data-quantity-step="1"
+                          aria-label="수량 늘리기"
+                          {% if item.stock == 0 or item.quantity >= item.stock %}disabled{% endif %}
+                        >+</button>
+                      </div>
                     </div>
                     <div class="col-auto">
                       <button
@@ -94,9 +113,35 @@
         </div>
         {% endfor %}
       </div>
-      <div class="d-flex justify-content-end align-items-center gap-3 mt-4" id="cart-summary" data-total-price="{{ total_price }}">
-        <span class="fw-semibold">상품 합계</span>
-        <span class="h5 mb-0">{{ total_price_display }}</span>
+      <div class="ms-auto mt-4" style="max-width: 22rem" id="cart-summary" data-subtotal="{{ total_price }}">
+        <div class="d-flex justify-content-between mb-2">
+          <span>상품 금액</span>
+          <span data-cart-subtotal>{{ total_price_display }}</span>
+        </div>
+        <div class="d-flex justify-content-between mb-2">
+          <span>배송비</span>
+          <span data-cart-shipping>{{ shipping_fee_display }}</span>
+        </div>
+        <div class="d-flex justify-content-between border-top pt-3">
+          <span class="fw-semibold">최종 결제 금액</span>
+          <span class="h5 mb-0" data-cart-grand-total>{{ grand_total_display }}</span>
+        </div>
+      </div>
+      <div id="cart-checkout-section">
+        <div
+          class="alert alert-warning mt-4 {% if not has_out_of_stock %}d-none{% endif %}"
+          id="cart-stock-notice"
+          role="alert"
+        >품절된 상품이 있어 주문할 수 없습니다.</div>
+        <div class="d-flex justify-content-end mt-4">
+          <button
+            class="btn btn-dark rounded-pill px-4"
+            id="cart-checkout"
+            type="button"
+            data-checkout-url="/order/checkout"
+            {% if has_out_of_stock %}disabled{% endif %}
+          >주문하기</button>
+        </div>
       </div>
       <div class="text-center py-5 d-none" id="cart-empty-state">
         <p class="text-secondary mb-4">장바구니가 비어 있습니다.</p>
@@ -142,11 +187,69 @@
         const confirmButton = document.getElementById("confirm-cart-delete");
         const errorElement = document.getElementById("cart-delete-error");
         if (!modalElement || !confirmButton || !errorElement) return;
+        if (!document.getElementById("cart-summary")) return;
 
         const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
         let selectedItem = null;
         let selectedDeleteUrl = null;
         const currencyFormatter = new Intl.NumberFormat("ko-KR");
+
+        const updateCartSummary = (subtotal) => {
+          const summary = document.getElementById("cart-summary");
+          const shippingFee = subtotal < 50000 ? 3000 : 0;
+          summary.dataset.subtotal = String(subtotal);
+          summary.querySelector("[data-cart-subtotal]").textContent =
+            `${currencyFormatter.format(subtotal)}원`;
+          summary.querySelector("[data-cart-shipping]").textContent =
+            shippingFee === 0 ? "무료" : `${currencyFormatter.format(shippingFee)}원`;
+          summary.querySelector("[data-cart-grand-total]").textContent =
+            `${currencyFormatter.format(subtotal + shippingFee)}원`;
+        };
+
+        const updateStockState = () => {
+          const cartItems = Array.from(
+            document.querySelectorAll("[data-cart-item]"),
+          );
+          const hasOutOfStock = cartItems.some(
+            (item) => Number(item.dataset.stock) === 0,
+          );
+          document
+            .getElementById("cart-stock-notice")
+            .classList.toggle("d-none", !hasOutOfStock);
+          document.getElementById("cart-checkout").disabled = hasOutOfStock;
+          cartItems.forEach((item) => {
+            const stock = Number(item.dataset.stock);
+            const quantity = Number(
+              item.querySelector("[data-cart-quantity]").value,
+            );
+            item
+              .querySelector("[data-stock-badge]")
+              .classList.toggle("d-none", stock > 0);
+            item.querySelector('[data-quantity-step="-1"]').disabled =
+              stock === 0 || quantity <= 1;
+            item.querySelector('[data-quantity-step="1"]').disabled =
+              stock === 0 || quantity >= stock;
+          });
+        };
+
+        updateStockState();
+        document.getElementById("cart-checkout").addEventListener("click", (event) => {
+          if (!event.currentTarget.disabled) {
+            window.location.assign(event.currentTarget.dataset.checkoutUrl);
+          }
+        });
+
+        document.querySelectorAll("[data-quantity-step]").forEach((button) => {
+          button.addEventListener("click", () => {
+            const item = button.closest("[data-cart-item]");
+            const quantityInput = item.querySelector("[data-cart-quantity]");
+            const quantity =
+              quantityInput.valueAsNumber + Number(button.dataset.quantityStep);
+            if (quantity < 1) return;
+            quantityInput.value = String(quantity);
+            item.querySelector("[data-cart-item-update]").click();
+          });
+        });
 
         const configureSizeOptions = (item) => {
           const colorSelect = item.querySelector("[data-cart-color]");
@@ -245,6 +348,7 @@
               targetItem.dataset.cartItemId = result.cart_id;
               targetItem.dataset.optionId = result.option_id;
               targetItem.dataset.lineTotal = String(newSubtotal);
+              targetItem.dataset.stock = String(result.stock);
               const targetColorSelect =
                 targetItem.querySelector("[data-cart-color]");
               targetColorSelect.value = result.color;
@@ -256,6 +360,8 @@
               targetItem.querySelector("[data-line-calculation]").textContent =
                 `${currencyFormatter.format(unitPrice)}원 × ${quantity}개`;
               if (targetItem !== item) item.remove();
+              updateCartSummary(total);
+              updateStockState();
             } catch (error) {
               errorElement.textContent =
                 "수량 변경 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
@@ -299,19 +405,17 @@
             }
 
             const summary = document.getElementById("cart-summary");
-            if (summary) {
-              const total =
-                Number(summary.dataset.totalPrice) -
-                Number(selectedItem.dataset.lineTotal);
-              summary.dataset.totalPrice = String(total);
-              summary.querySelector(".h5").textContent =
-                `${currencyFormatter.format(total)}원`;
-            }
+            const total =
+              Number(summary.dataset.subtotal) -
+              Number(selectedItem.dataset.lineTotal);
+            updateCartSummary(total);
             selectedItem.remove();
+            updateStockState();
 
             if (!document.querySelector("[data-cart-item]")) {
               document.getElementById("cart-items").remove();
               summary.remove();
+              document.getElementById("cart-checkout-section").remove();
               document
                 .getElementById("cart-empty-state")
                 .classList.remove("d-none");

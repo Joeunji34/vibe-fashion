@@ -160,7 +160,7 @@ def cart():
         .select(
             "id, product_id, option_id, quantity, "
             "products!carts_product_id_fkey(name, thumbnail_url, price, sale_price), "
-            "product_options!cart_option_product_fk(color, size)"
+            "product_options!cart_option_product_fk(color, size, stock)"
         )
         .eq("profile_id", session["user_id"])
         .order("created_at", desc=True)
@@ -168,6 +168,7 @@ def cart():
     )
     items = []
     total_price = 0
+    has_out_of_stock = False
     available_options_by_product = {}
     for item in response.data or []:
         product = item["products"]
@@ -195,6 +196,8 @@ def cart():
         )
         line_total = unit_price * item["quantity"]
         total_price += line_total
+        stock = option["stock"]
+        has_out_of_stock = has_out_of_stock or stock == 0
         items.append(
             {
                 **item,
@@ -202,6 +205,7 @@ def cart():
                 "thumbnail_url": product["thumbnail_url"],
                 "color": option["color"],
                 "size": option["size"],
+                "stock": stock,
                 "colors": sorted(
                     {
                         available_option["color"]
@@ -216,11 +220,16 @@ def cart():
             }
         )
 
+    shipping_fee = 3000 if total_price < 50000 else 0
     return render_template(
         "cart.html",
         items=items,
         total_price=total_price,
         total_price_display=_format_price(total_price),
+        shipping_fee=shipping_fee,
+        shipping_fee_display="무료" if shipping_fee == 0 else _format_price(shipping_fee),
+        grand_total_display=_format_price(total_price + shipping_fee),
+        has_out_of_stock=has_out_of_stock,
     )
 
 
@@ -398,6 +407,7 @@ def update_cart_item(cart_id):
         option_id=option["id"],
         color=option["color"],
         size=option["size"],
+        stock=stock,
         quantity=quantity,
         subtotal=subtotal,
     )
