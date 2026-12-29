@@ -185,6 +185,7 @@ def cart():
                 "thumbnail_url": product["thumbnail_url"],
                 "color": option["color"],
                 "size": option["size"],
+                "unit_price": unit_price,
                 "line_total": line_total,
                 "unit_price_display": _format_price(unit_price),
                 "line_total_display": _format_price(line_total),

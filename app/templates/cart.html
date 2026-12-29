@@ -24,7 +24,7 @@
       {% if items %}
       <div class="row g-3" id="cart-items">
         {% for item in items %}
-        <div class="col-12" data-cart-item data-line-total="{{ item.line_total }}">
+        <div class="col-12" data-cart-item data-line-total="{{ item.line_total }}" data-unit-price="{{ item.unit_price }}">
           <article class="card border-0 shadow-sm">
             <div class="row g-0 align-items-center">
               <div class="col-4 col-sm-3 col-md-2">
@@ -33,9 +33,28 @@
               <div class="col-8 col-sm-9 col-md-10">
                 <div class="card-body">
                   <h2 class="h5">{{ item.product_name }}</h2>
-                  <p class="text-secondary mb-2">{{ item.color }} / {{ item.size }} · {{ item.quantity }}개</p>
-                  <p class="small text-secondary mb-1">{{ item.unit_price_display }} × {{ item.quantity }}</p>
-                  <p class="fw-semibold mb-0">{{ item.line_total_display }}</p>
+                  <p class="text-secondary mb-2">{{ item.color }} / {{ item.size }}</p>
+                  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                    <label class="form-label mb-0" for="cart-quantity-{{ item.id }}">수량</label>
+                    <input
+                      class="form-control form-control-sm"
+                      id="cart-quantity-{{ item.id }}"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value="{{ item.quantity }}"
+                      data-cart-quantity
+                    >
+                    <button
+                      class="btn btn-outline-dark btn-sm"
+                      type="button"
+                      data-cart-quantity-update
+                      data-update-url="{{ url_for('main.update_cart_item', cart_id=item.id) }}"
+                    >수량 변경</button>
+                  </div>
+                  <p class="small text-secondary mb-1" data-line-calculation>{{ item.unit_price_display }} × {{ item.quantity }}개</p>
+                  <p class="fw-semibold mb-0" data-line-total-display>{{ item.line_total_display }}</p>
+                  <div class="alert alert-danger d-none mt-3 mb-0" data-cart-update-error role="alert"></div>
                   <button
                     class="btn btn-outline-danger btn-sm mt-3"
                     type="button"
@@ -101,6 +120,76 @@
         const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
         let selectedItem = null;
         let selectedDeleteUrl = null;
+        const currencyFormatter = new Intl.NumberFormat("ko-KR");
+
+        document.querySelectorAll("[data-cart-quantity-update]").forEach((button) => {
+          button.addEventListener("click", async () => {
+            const item = button.closest("[data-cart-item]");
+            const quantityInput = item.querySelector("[data-cart-quantity]");
+            const errorElement = item.querySelector("[data-cart-update-error]");
+            const quantity = quantityInput.valueAsNumber;
+            errorElement.textContent = "";
+            errorElement.classList.add("d-none");
+
+            if (!Number.isInteger(quantity) || quantity < 1) {
+              errorElement.textContent = "수량은 1개 이상 입력해 주세요.";
+              errorElement.classList.remove("d-none");
+              quantityInput.focus();
+              return;
+            }
+
+            button.disabled = true;
+            try {
+              const response = await fetch(button.dataset.updateUrl, {
+                method: "PATCH",
+                headers: {
+                  Accept: "application/json",
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ quantity }),
+              });
+              const contentType = response.headers.get("content-type") || "";
+              const result = contentType.includes("application/json")
+                ? await response.json()
+                : null;
+
+              if (
+                !response.ok ||
+                !result ||
+                result.success !== true ||
+                !Number.isFinite(result.subtotal)
+              ) {
+                errorElement.textContent =
+                  (result && result.message) ||
+                  "수량을 변경하지 못했습니다. 로그인 상태를 확인해 주세요.";
+                errorElement.classList.remove("d-none");
+                return;
+              }
+
+              const summary = document.getElementById("cart-summary");
+              const oldSubtotal = Number(item.dataset.lineTotal);
+              const newSubtotal = result.subtotal;
+              const total =
+                Number(summary.dataset.totalPrice) - oldSubtotal + newSubtotal;
+              const unitPrice = Number(item.dataset.unitPrice);
+              summary.dataset.totalPrice = String(total);
+              summary.querySelector(".h5").textContent =
+                `${currencyFormatter.format(total)}원`;
+              item.dataset.lineTotal = String(newSubtotal);
+              item.querySelector("[data-line-calculation]").textContent =
+                `${currencyFormatter.format(unitPrice)}원 × ${quantity}개`;
+              item.querySelector("[data-line-total-display]").textContent =
+                `${currencyFormatter.format(newSubtotal)}원`;
+              quantityInput.value = String(quantity);
+            } catch (error) {
+              errorElement.textContent =
+                "수량 변경 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
+              errorElement.classList.remove("d-none");
+            } finally {
+              button.disabled = false;
+            }
+          });
+        });
 
         document.querySelectorAll("[data-cart-delete]").forEach((button) => {
           button.addEventListener("click", () => {
@@ -141,7 +230,7 @@
                 Number(selectedItem.dataset.lineTotal);
               summary.dataset.totalPrice = String(total);
               summary.querySelector(".h5").textContent =
-                `${new Intl.NumberFormat("ko-KR").format(total)}원`;
+                `${currencyFormatter.format(total)}원`;
             }
             selectedItem.remove();
 

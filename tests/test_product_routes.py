@@ -246,6 +246,10 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn("레드 / M".encode(), response.data)
         self.assertIn("0원".encode(), response.data)
         self.assertIn('data-line-total="0"'.encode(), response.data)
+        self.assertIn('type="number"'.encode(), response.data)
+        self.assertIn('min="1"'.encode(), response.data)
+        self.assertIn('value="2"'.encode(), response.data)
+        self.assertIn("수량 변경".encode(), response.data)
         self.assertIn(
             "이 상품을 장바구니에서 삭제하시겠습니까?".encode(), response.data
         )
