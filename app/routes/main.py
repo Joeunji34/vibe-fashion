@@ -680,11 +680,10 @@ def order_complete(order_id):
     order_response = (
         client.table("orders")
         .select(
-            "id, order_number, shipping_address, total_amount, shipping_fee, paid_at"
+            "id, order_number, status, shipping_address, total_amount, shipping_fee, paid_at"
         )
         .eq("id", order_id)
         .eq("profile_id", session["user_id"])
-        .eq("status", "paid")
         .limit(1)
         .execute()
     )
@@ -701,6 +700,20 @@ def order_complete(order_id):
         .execute()
     )
     order = order_response.data[0]
+    status_badges = {
+        "pending": ("결제대기", "secondary"),
+        "paid": ("결제완료", "primary"),
+        "preparing": ("상품준비중", "primary"),
+        "shipped": ("배송중", "info"),
+        "delivered": ("배송완료", "success"),
+        "refund_requested": ("환불신청됨", "warning"),
+        "refunded": ("환불완료", "warning"),
+        "cancelled": ("주문취소", "secondary"),
+    }
+    order["status_label"], order["status_color"] = status_badges.get(
+        order["status"],
+        ("상태 확인 중", "secondary"),
+    )
     items = [
         {
             **item,

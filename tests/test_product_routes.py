@@ -642,6 +642,11 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn("서울시 강남구".encode(), complete_response.data)
         self.assertIn("마이페이지로".encode(), complete_response.data)
         self.assertIn("쇼핑 계속하기".encode(), complete_response.data)
+        self.assertIn("결제완료".encode(), complete_response.data)
+        self.assertIn(
+            "상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다".encode(),
+            complete_response.data,
+        )
 
     def test_order_create_stops_if_conditional_stock_update_fails(self):
         self.supabase.tables["carts"] = [self._checkout_cart_row(quantity=2)]
@@ -733,6 +738,51 @@ class ProductRoutesTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertIn("주문을 찾을 수 없습니다.".encode(), response.data)
+
+    def test_order_complete_maps_each_status_to_its_badge(self):
+        status_badges = [
+            ("pending", "결제대기", "secondary"),
+            ("paid", "결제완료", "primary"),
+            ("preparing", "상품준비중", "primary"),
+            ("shipped", "배송중", "info"),
+            ("delivered", "배송완료", "success"),
+            ("refund_requested", "환불신청됨", "warning"),
+            ("refunded", "환불완료", "warning"),
+            ("cancelled", "주문취소", "secondary"),
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            for status, label, color in status_badges:
+                self.supabase.tables["orders"] = [
+                    {
+                        "id": "order-status",
+                        "profile_id": "user-123",
+                        "order_number": "VF-STATUS",
+                        "status": status,
+                        "shipping_address": "서울시 강남구",
+                        "total_amount": 10000,
+                        "shipping_fee": 3000,
+                        "paid_at": None,
+                    }
+                ]
+                response = self.client.get("/order/complete/order-status")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(f"text-bg-{color}".encode(), response.data)
+                self.assertIn(label.encode(), response.data)
+                self.assertEqual(
+                    "상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다".encode()
+                    in response.data,
+                    status == "paid",
+                )
 
     def test_order_create_rejects_cart_quantity_over_current_stock_without_writes(self):
         self.supabase.tables["carts"] = [self._checkout_cart_row(stock=3, quantity=4)]

@@ -23,7 +23,14 @@
             <p class="eyebrow mb-2">ORDER COMPLETE</p>
             <h1 class="h2">주문이 완료되었습니다</h1>
             <p class="text-secondary mb-0">주문번호: <strong>{{ order.order_number }}</strong></p>
+            <span class="badge text-bg-{{ order.status_color }} mt-2">{{ order.status_label }}</span>
           </div>
+
+          {% if order.status == "paid" %}
+          <div class="alert alert-info" role="status">
+            상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다
+          </div>
+          {% endif %}
 
           <section class="bg-light rounded p-3 mb-4" aria-labelledby="shipping-address-heading">
             <h2 class="h6 mb-2" id="shipping-address-heading">배송지</h2>
