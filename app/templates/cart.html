@@ -340,11 +340,8 @@
                 (targetItem === item ? 0 : Number(targetItem.dataset.lineTotal));
               const newSubtotal = result.subtotal;
               const total =
-                Number(summary.dataset.totalPrice) - oldSubtotal + newSubtotal;
+                Number(summary.dataset.subtotal) - oldSubtotal + newSubtotal;
               const unitPrice = Number(targetItem.dataset.unitPrice);
-              summary.dataset.totalPrice = String(total);
-              summary.querySelector(".h5").textContent =
-                `${currencyFormatter.format(total)}원`;
               targetItem.dataset.cartItemId = result.cart_id;
               targetItem.dataset.optionId = result.option_id;
               targetItem.dataset.lineTotal = String(newSubtotal);
