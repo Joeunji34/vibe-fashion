@@ -1,9 +1,38 @@
 import os
+import tempfile
 
 from cachelib.file import FileSystemCache
 from flask import Flask
 from dotenv import load_dotenv
 from flask_session import Session
+
+
+def _writable_session_dir(candidates: list[str | None], app: Flask) -> str:
+    checked = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = os.path.abspath(os.path.expanduser(candidate))
+        normalized_path = os.path.normcase(path)
+        if normalized_path in checked:
+            continue
+        checked.add(normalized_path)
+
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(path, 0o700)
+            with tempfile.NamedTemporaryFile(dir=path, prefix=".write-check-"):
+                pass
+            return path
+        except OSError as error:
+            app.logger.warning(
+                "세션 저장 경로를 사용할 수 없습니다. 경로를 건너뜁니다: %s (%s)",
+                path,
+                error,
+            )
+
+    raise RuntimeError("세션 파일을 저장할 수 있는 쓰기 가능한 경로가 없습니다.")
 
 
 def create_app():
@@ -15,13 +44,18 @@ def create_app():
         raise RuntimeError("FLASK_SECRET_KEY 환경 변수가 설정되지 않았습니다.")
     app.secret_key = secret_key
 
-    session_file_dir = os.getenv(
-        "SESSION_FILE_DIR",
-        os.path.join(os.path.expanduser("~"), ".vibe-fashion", "sessions"),
+    azure_home = os.getenv("HOME")
+    session_file_dir = _writable_session_dir(
+        [
+            os.getenv("SESSION_FILE_DIR"),
+            os.path.join(azure_home, ".vibe-fashion", "sessions")
+            if azure_home
+            else None,
+            os.path.join(os.path.expanduser("~"), ".vibe-fashion", "sessions"),
+            os.path.join(tempfile.gettempdir(), "vibe-fashion", "sessions"),
+        ],
+        app,
     )
-    os.makedirs(session_file_dir, mode=0o700, exist_ok=True)
-    if os.name != "nt":
-        os.chmod(session_file_dir, 0o700)
 
     auth_pkce_cache_dir = os.path.join(session_file_dir, "auth-pkce")
     os.makedirs(auth_pkce_cache_dir, mode=0o700, exist_ok=True)

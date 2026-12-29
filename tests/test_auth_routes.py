@@ -39,6 +39,29 @@ class AuthRoutesTestCase(unittest.TestCase):
         )
         return SimpleNamespace(user=user, session=auth_session)
 
+    def test_session_dir_falls_back_to_writable_home_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            blocked_parent = os.path.join(temp_dir, "not-a-directory")
+            with open(blocked_parent, "w", encoding="utf-8") as file:
+                file.write("x")
+            fallback_home = os.path.join(temp_dir, "azure-home")
+            expected_dir = os.path.join(
+                fallback_home, ".vibe-fashion", "sessions"
+            )
+
+            with patch.dict(
+                os.environ,
+                {
+                    "SESSION_FILE_DIR": os.path.join(
+                        blocked_parent, "sessions"
+                    ),
+                    "HOME": fallback_home,
+                },
+            ):
+                app = create_app()
+                self.assertEqual(app.config["SESSION_FILE_DIR"], expected_dir)
+                self.assertTrue(os.path.isdir(expected_dir))
+
     def test_unconfirmed_login_redirects_with_error_code(self):
         auth_client = SimpleNamespace(
             sign_in_with_password=unittest.mock.Mock(
