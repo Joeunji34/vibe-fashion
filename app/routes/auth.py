@@ -4,6 +4,7 @@ import time
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 
+import httpx
 from flask import (
     Blueprint,
     current_app,
@@ -14,11 +15,17 @@ from flask import (
     session,
     url_for,
 )
+from postgrest.exceptions import APIError
 from supabase.lib.client_options import SyncClientOptions
 from supabase import create_client
 from supabase_auth.errors import AuthApiError, AuthError
 
-from app.order_status import ORDER_STATUS_BADGES, REFUND_STATUS_BADGES
+from app.order_status import (
+    ORDER_STATUS_BADGES,
+    REFUND_CATEGORIES,
+    REFUND_STATUS_BADGES,
+)
+from app.supabase_clients import get_trusted_supabase_client
 
 
 auth = Blueprint("auth", __name__)
@@ -52,6 +59,11 @@ ERROR_MESSAGES = {
     "password_unchanged": "새로운 비밀번호가 현재 비밀번호와 동일합니다.",
     "password_change_unavailable": "이메일과 비밀번호로 가입한 계정만 비밀번호를 변경할 수 있습니다.",
     "service_unavailable": "인증 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "refund_order_not_found": "주문을 찾을 수 없거나 환불 신청 권한이 없습니다.",
+    "refund_not_available": "배송 완료된 주문만 환불 신청할 수 있습니다.",
+    "refund_reason_required": "환불 사유와 상세 내용을 입력해 주세요.",
+    "refund_request_failed": "환불 신청을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "refund_processing_failed": "환불 신청 처리 중 오류가 발생했습니다. 기존 신청을 다시 제출해 복구해 주세요.",
 }
 SUCCESS_MESSAGES = {
     "login_success": "로그인되었습니다.",
@@ -61,6 +73,8 @@ SUCCESS_MESSAGES = {
     "recovery_verified": "새 비밀번호를 입력해 주세요.",
     "password_reset_success": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
     "password_change_success": "비밀번호가 변경되었습니다.",
+    "refund_request_success": "환불 신청이 접수되었습니다.",
+    "refund_already_requested": "환불 신청이 이미 접수되어 처리 중입니다.",
     "logout_success": "로그아웃되었습니다. 계속 이용하려면 다시 로그인해 주세요.",
 }
 
@@ -581,9 +595,132 @@ def mypage():
         profile=profile,
         orders=orders,
         refunds=refunds,
+        refund_categories=REFUND_CATEGORIES,
         alert=_query_alert(),
         has_password_auth=session.get("has_password_auth", False),
     )
+
+
+@auth.route("/order/<order_id>/refund", methods=["POST"])
+@login_required
+def request_refund(order_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    profile_id = session["user_id"]
+    try:
+        order_response = (
+            client.table("orders")
+            .select("id, status")
+            .eq("id", order_id)
+            .eq("profile_id", profile_id)
+            .limit(1)
+            .execute()
+        )
+    except (APIError, httpx.HTTPError):
+        current_app.logger.exception("환불 신청 주문 조회 실패")
+        return redirect(url_for("auth.mypage", error="refund_request_failed"))
+    if not order_response.data:
+        return redirect(url_for("auth.mypage", error="refund_order_not_found"))
+
+    order = order_response.data[0]
+
+    def find_requested_refund():
+        return (
+            client.table("refunds")
+            .select("id, category, reason, amount, status")
+            .eq("profile_id", profile_id)
+            .eq("order_id", order_id)
+            .eq("status", "requested")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+
+    try:
+        existing_refunds = find_requested_refund()
+    except (APIError, httpx.HTTPError):
+        current_app.logger.exception("기존 환불 신청 조회 실패")
+        return redirect(url_for("auth.mypage", error="refund_request_failed"))
+
+    if order["status"] == "refund_requested" and existing_refunds:
+        return redirect(url_for("auth.mypage", success="refund_already_requested"))
+    if order["status"] != "delivered":
+        return redirect(url_for("auth.mypage", error="refund_not_available"))
+
+    if existing_refunds:
+        refund = existing_refunds[0]
+    else:
+        category = request.form.get("category", "").strip()
+        reason = request.form.get("reason", "").strip()
+        if category not in REFUND_CATEGORIES or not reason or len(reason) > 1000:
+            return redirect(url_for("auth.mypage", error="refund_reason_required"))
+
+        try:
+            insert_response = (
+                client.table("refunds")
+                .insert(
+                    {
+                        "profile_id": profile_id,
+                        "order_id": order_id,
+                        "category": category,
+                        "reason": reason,
+                    }
+                )
+                .select("id, category, reason, amount, status")
+                .execute()
+            )
+        except (APIError, httpx.HTTPError):
+            current_app.logger.exception("환불 신청 INSERT 실패")
+            try:
+                existing_refunds = find_requested_refund()
+            except (APIError, httpx.HTTPError):
+                current_app.logger.exception("환불 신청 재조회 실패")
+                return redirect(
+                    url_for("auth.mypage", error="refund_request_failed")
+                )
+            if not existing_refunds:
+                return redirect(
+                    url_for("auth.mypage", error="refund_request_failed")
+                )
+            refund = existing_refunds[0]
+        else:
+            if not insert_response.data or not insert_response.data[0].get("id"):
+                current_app.logger.error("환불 신청 INSERT 응답에 ID가 없습니다.")
+                return redirect(
+                    url_for("auth.mypage", error="refund_request_failed")
+                )
+            refund = insert_response.data[0]
+
+    try:
+        trusted_client = get_trusted_supabase_client()
+        process_response = trusted_client.rpc(
+            "process_refund_request",
+            {
+                "p_order_id": order_id,
+                "p_profile_id": profile_id,
+                "p_refund_id": refund["id"],
+            },
+        ).execute()
+    except (APIError, httpx.HTTPError, RuntimeError):
+        current_app.logger.exception("환불 신청 트랜잭션 실패")
+        return redirect(
+            url_for("auth.mypage", error="refund_processing_failed")
+        )
+
+    if (
+        len(process_response.data or []) != 1
+        or process_response.data[0].get("refund_id") != refund["id"]
+    ):
+        current_app.logger.error("환불 신청 RPC 결과를 확인할 수 없습니다.")
+        return redirect(
+            url_for("auth.mypage", error="refund_processing_failed")
+        )
+
+    return redirect(url_for("auth.mypage", success="refund_request_success"))
 
 
 @auth.route("/mypage/change-password", methods=["POST"])

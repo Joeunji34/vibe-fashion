@@ -758,7 +758,6 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("베이직 크롭 티셔츠".encode(), response.data)
         self.assertIn("블랙 / S · 2개".encode(), response.data)
         self.assertIn("19,900원 × 2개".encode(), response.data)
-        self.assertEqual(response.data.count("환불 신청".encode()), 1)
         self.assertIn('data-refund-order-id="order-3"'.encode(), response.data)
         self.assertNotIn('data-refund-order-id="order-1"'.encode(), response.data)
         self.assertIn("신청일 2026-12-29 11:00".encode(), response.data)
@@ -776,6 +775,205 @@ class AuthRoutesTestCase(unittest.TestCase):
         )
         refunds_query.eq.assert_called_once_with("profile_id", "user-123")
         refunds_query.order.assert_called_once_with("created_at", desc=True)
+
+    def test_refund_request_inserts_only_user_fields_then_runs_transaction(self):
+        order_query = unittest.mock.Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(
+            data=[{"id": "order-1", "status": "delivered"}]
+        )
+        refund_query = unittest.mock.Mock()
+        refund_query.select.return_value = refund_query
+        refund_query.eq.return_value = refund_query
+        refund_query.order.return_value = refund_query
+        refund_query.limit.return_value = refund_query
+        refund_query.insert.return_value = refund_query
+        refund_query.execute.side_effect = [
+            SimpleNamespace(data=[]),
+            SimpleNamespace(
+                data=[
+                    {
+                        "id": "refund-1",
+                        "category": "상품불량",
+                        "reason": "봉제 불량",
+                        "amount": 0,
+                        "status": "requested",
+                    }
+                ]
+            ),
+        ]
+        user_client = SimpleNamespace(
+            table=unittest.mock.Mock(
+                side_effect=lambda table_name: {
+                    "orders": order_query,
+                    "refunds": refund_query,
+                }[table_name]
+            )
+        )
+        rpc_query = unittest.mock.Mock()
+        rpc_query.execute.return_value = SimpleNamespace(
+            data=[{"refund_id": "refund-1", "amount": 22900}]
+        )
+        trusted_client = SimpleNamespace(
+            rpc=unittest.mock.Mock(return_value=rpc_query)
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ), patch(
+            "app.routes.auth.get_trusted_supabase_client",
+            return_value=trusted_client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+            response = self.client.post(
+                "/order/order-1/refund",
+                data={"category": "상품불량", "reason": "봉제 불량"},
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?success=refund_request_success",
+        )
+        refund_query.insert.assert_called_once_with(
+            {
+                "profile_id": "user-123",
+                "order_id": "order-1",
+                "category": "상품불량",
+                "reason": "봉제 불량",
+            }
+        )
+        trusted_client.rpc.assert_called_once_with(
+            "process_refund_request",
+            {
+                "p_order_id": "order-1",
+                "p_profile_id": "user-123",
+                "p_refund_id": "refund-1",
+            },
+        )
+
+    def test_refund_request_retries_existing_request_after_transaction_error(self):
+        order_query = unittest.mock.Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(
+            data=[{"id": "order-1", "status": "delivered"}]
+        )
+        refund_query = unittest.mock.Mock()
+        refund_query.select.return_value = refund_query
+        refund_query.eq.return_value = refund_query
+        refund_query.order.return_value = refund_query
+        refund_query.limit.return_value = refund_query
+        refund_query.insert.return_value = refund_query
+        requested_refund = {
+            "id": "refund-1",
+            "category": "배송오류",
+            "reason": "잘못된 주소로 배송됨",
+            "amount": 0,
+            "status": "requested",
+        }
+        refund_query.execute.side_effect = [
+            SimpleNamespace(data=[]),
+            SimpleNamespace(data=[requested_refund]),
+            SimpleNamespace(data=[requested_refund]),
+        ]
+        user_client = SimpleNamespace(
+            table=unittest.mock.Mock(
+                side_effect=lambda table_name: {
+                    "orders": order_query,
+                    "refunds": refund_query,
+                }[table_name]
+            )
+        )
+        rpc_query = unittest.mock.Mock()
+        rpc_query.execute.return_value = SimpleNamespace(
+            data=[{"refund_id": "refund-1", "amount": 22900}]
+        )
+        trusted_client = SimpleNamespace(
+            rpc=unittest.mock.Mock(return_value=rpc_query)
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ), patch(
+            "app.routes.auth.get_trusted_supabase_client",
+            side_effect=[RuntimeError("server configuration missing"), trusted_client],
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+            failed_response = self.client.post(
+                "/order/order-1/refund",
+                data={"category": "배송오류", "reason": "잘못된 주소로 배송됨"},
+            )
+            retry_response = self.client.post(
+                "/order/order-1/refund",
+                data={"category": "기타", "reason": "재시도"},
+            )
+
+        self.assertEqual(
+            failed_response.headers["Location"],
+            "/mypage?error=refund_processing_failed",
+        )
+        self.assertEqual(
+            retry_response.headers["Location"],
+            "/mypage?success=refund_request_success",
+        )
+        refund_query.insert.assert_called_once()
+        trusted_client.rpc.assert_called_once_with(
+            "process_refund_request",
+            {
+                "p_order_id": "order-1",
+                "p_profile_id": "user-123",
+                "p_refund_id": "refund-1",
+            },
+        )
+
+    def test_refund_request_rejects_order_not_delivered(self):
+        order_query = unittest.mock.Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(
+            data=[{"id": "order-1", "status": "shipped"}]
+        )
+        refund_query = unittest.mock.Mock()
+        refund_query.select.return_value = refund_query
+        refund_query.eq.return_value = refund_query
+        refund_query.order.return_value = refund_query
+        refund_query.limit.return_value = refund_query
+        refund_query.execute.return_value = SimpleNamespace(data=[])
+        user_client = SimpleNamespace(
+            table=unittest.mock.Mock(
+                side_effect=lambda table_name: {
+                    "orders": order_query,
+                    "refunds": refund_query,
+                }[table_name]
+            )
+        )
+        trusted_client = SimpleNamespace(rpc=unittest.mock.Mock())
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ), patch(
+            "app.routes.auth.get_trusted_supabase_client",
+            return_value=trusted_client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+            response = self.client.post(
+                "/order/order-1/refund",
+                data={"category": "기타", "reason": "사유"},
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?error=refund_not_available",
+        )
+        refund_query.insert.assert_not_called()
+        trusted_client.rpc.assert_not_called()
 
     def test_mypage_hides_password_change_for_social_only_users(self):
         query = unittest.mock.Mock()

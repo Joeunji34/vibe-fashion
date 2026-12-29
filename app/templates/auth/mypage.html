@@ -133,7 +133,46 @@
                                   class="btn btn-outline-danger btn-sm mt-3"
                                   type="button"
                                   data-refund-order-id="{{ order.id }}"
+                                  data-bs-toggle="modal"
+                                  data-bs-target="#refund-modal-{{ order.id }}"
                                 >환불 신청</button>
+                                <div
+                                  class="modal fade"
+                                  id="refund-modal-{{ order.id }}"
+                                  tabindex="-1"
+                                  aria-labelledby="refund-modal-label-{{ order.id }}"
+                                  aria-hidden="true"
+                                >
+                                  <div class="modal-dialog">
+                                    <div class="modal-content">
+                                      <form action="{{ url_for('auth.request_refund', order_id=order.id) }}" method="post">
+                                        <div class="modal-header">
+                                          <h3 class="modal-title fs-5" id="refund-modal-label-{{ order.id }}">환불 신청</h3>
+                                          <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="닫기"></button>
+                                        </div>
+                                        <div class="modal-body">
+                                          <div class="mb-3">
+                                            <label class="form-label" for="refund-category-{{ order.id }}">환불 사유</label>
+                                            <select class="form-select" id="refund-category-{{ order.id }}" name="category" required>
+                                              <option value="" selected disabled>사유를 선택해 주세요</option>
+                                              {% for category in refund_categories %}
+                                              <option value="{{ category }}">{{ category }}</option>
+                                              {% endfor %}
+                                            </select>
+                                          </div>
+                                          <div>
+                                            <label class="form-label" for="refund-reason-{{ order.id }}">상세 사유</label>
+                                            <textarea class="form-control" id="refund-reason-{{ order.id }}" name="reason" rows="4" maxlength="1000" required></textarea>
+                                          </div>
+                                        </div>
+                                        <div class="modal-footer">
+                                          <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">취소</button>
+                                          <button class="btn btn-danger" type="submit">신청하기</button>
+                                        </div>
+                                      </form>
+                                    </div>
+                                  </div>
+                                </div>
                               {% endif %}
                             </div>
                           </div>

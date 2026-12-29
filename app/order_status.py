@@ -4,7 +4,7 @@ ORDER_STATUS_BADGES = {
     "preparing": ("상품준비중", "primary"),
     "shipped": ("배송중", "info"),
     "delivered": ("배송완료", "success"),
-    "refund_requested": ("환불신청됨", "warning"),
+    "refund_requested": ("환불신청 검토중", "warning"),
     "refunded": ("환불완료", "warning"),
     "cancelled": ("주문취소", "secondary"),
 }
@@ -14,3 +14,11 @@ REFUND_STATUS_BADGES = {
     "approved": ("승인됨", "text-bg-success"),
     "rejected": ("반려됨", "text-bg-secondary"),
 }
+
+REFUND_CATEGORIES = (
+    "단순변심",
+    "상품불량",
+    "배송오류",
+    "사이즈불일치",
+    "기타",
+)
