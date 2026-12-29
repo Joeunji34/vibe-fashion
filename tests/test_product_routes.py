@@ -13,6 +13,8 @@ class FakeSupabaseQuery:
         self.table_name = table_name
         self.filters = {}
         self.inserted_data = None
+        self.upserted_data = None
+        self.upsert_options = None
 
     def select(self, *_args, **_kwargs):
         return self
@@ -31,6 +33,11 @@ class FakeSupabaseQuery:
         self.inserted_data = data
         return self
 
+    def upsert(self, data, **options):
+        self.upserted_data = data
+        self.upsert_options = options
+        return self
+
     def execute(self):
         if self.table_name == "carts" and self.inserted_data is not None:
             self.client.inserted_cart_items.append(self.inserted_data)
@@ -42,6 +49,25 @@ class FakeSupabaseQuery:
             for row in rows
             if all(row.get(column) == value for column, value in self.filters.items())
         ]
+        if self.table_name == "carts" and self.upserted_data is not None:
+            self.client.upserted_cart_items.append(
+                (self.upserted_data, self.upsert_options)
+            )
+            carts = self.client.tables.setdefault("carts", [])
+            existing_cart = next(
+                (
+                    row
+                    for row in carts
+                    if row.get("profile_id") == self.upserted_data["profile_id"]
+                    and row.get("option_id") == self.upserted_data["option_id"]
+                ),
+                None,
+            )
+            if existing_cart is None:
+                carts.append(self.upserted_data)
+            else:
+                existing_cart.update(self.upserted_data)
+            return SimpleNamespace(data=[self.upserted_data])
         return SimpleNamespace(data=filtered_rows)
 
 
@@ -49,6 +75,7 @@ class FakeSupabaseClient:
     def __init__(self, tables):
         self.tables = tables
         self.inserted_cart_items = []
+        self.upserted_cart_items = []
 
     def table(self, table_name):
         return FakeSupabaseQuery(self, table_name)
@@ -251,6 +278,115 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("notice=stock_insufficient", response.headers["Location"])
         self.assertEqual(self.supabase.inserted_cart_items, [])
+
+    def test_cart_add_json_uses_option_product_and_upserts_quantity(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        self.supabase.tables["carts"] = [
+            {
+                "profile_id": "user-123",
+                "product_id": "old-product-id",
+                "option_id": "option-red-m",
+                "quantity": 1,
+            }
+        ]
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ) as authenticated_client:
+            response = self.client.post(
+                "/cart/add",
+                json={"option_id": "option-red-m", "quantity": 2},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {"success": True, "message": "장바구니에 담겼습니다"},
+        )
+        self.assertEqual(
+            self.supabase.upserted_cart_items,
+            [
+                (
+                    {
+                        "profile_id": "user-123",
+                        "product_id": self.product_id,
+                        "option_id": "option-red-m",
+                        "quantity": 3,
+                    },
+                    {"on_conflict": "profile_id,option_id"},
+                )
+            ],
+        )
+        authenticated_client.assert_called_once()
+
+    def test_cart_add_rejects_accumulated_quantity_over_stock_without_writing(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        self.supabase.tables["carts"] = [
+            {
+                "profile_id": "user-123",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 2,
+            }
+        ]
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/cart/add",
+                json={"option_id": "option-red-m", "quantity": 2},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 3개)"},
+        )
+        self.assertEqual(self.supabase.upserted_cart_items, [])
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 2)
+
+    def test_cart_add_rejects_requested_quantity_over_stock_without_writing(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/cart/add",
+                json={"option_id": "option-red-m", "quantity": 4},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 3개)"},
+        )
+        self.assertEqual(self.supabase.upserted_cart_items, [])
+
+    def test_cart_add_redirects_unauthenticated_user_to_login(self):
+        response = self.client.post(
+            "/cart/add",
+            json={"option_id": "option-red-m", "quantity": 1},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].startswith("/auth/login"))
 
 
 if __name__ == "__main__":

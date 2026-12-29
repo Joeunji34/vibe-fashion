@@ -197,6 +197,78 @@ def cart():
     )
 
 
+@main.route("/cart/add", methods=["POST"])
+@login_required
+def add_cart_item():
+    payload = request.get_json(silent=True) if request.is_json else request.form
+    if not isinstance(payload, dict) and not hasattr(payload, "get"):
+        return jsonify(success=False, message="요청 정보를 확인해 주세요."), 400
+
+    option_id = payload.get("option_id")
+    raw_quantity = payload.get("quantity")
+    if isinstance(raw_quantity, bool):
+        quantity = None
+    elif isinstance(raw_quantity, int):
+        quantity = raw_quantity
+    elif isinstance(raw_quantity, str) and raw_quantity.isdecimal():
+        quantity = int(raw_quantity)
+    else:
+        quantity = None
+
+    if not isinstance(option_id, str) or not option_id.strip():
+        return jsonify(success=False, message="옵션을 확인해 주세요."), 400
+    if quantity is None or quantity < 1:
+        return jsonify(success=False, message="수량을 확인해 주세요."), 400
+
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    option_result = (
+        client.table("product_options")
+        .select("id, product_id, stock")
+        .eq("id", option_id.strip())
+        .limit(1)
+        .execute()
+    )
+    if not option_result.data:
+        return jsonify(success=False, message="선택한 옵션을 찾을 수 없습니다."), 404
+
+    option = option_result.data[0]
+    stock = option["stock"]
+    existing_result = (
+        client.table("carts")
+        .select("quantity")
+        .eq("profile_id", session["user_id"])
+        .eq("option_id", option["id"])
+        .limit(1)
+        .execute()
+    )
+    existing_quantity = (
+        existing_result.data[0]["quantity"] if existing_result.data else 0
+    )
+    accumulated_quantity = existing_quantity + quantity
+    if accumulated_quantity > stock:
+        return (
+            jsonify(
+                success=False,
+                message=f"재고가 부족합니다(현재 {stock}개)",
+            ),
+            409,
+        )
+
+    client.table("carts").upsert(
+        {
+            "profile_id": session["user_id"],
+            "product_id": option["product_id"],
+            "option_id": option["id"],
+            "quantity": accumulated_quantity,
+        },
+        on_conflict="profile_id,option_id",
+    ).execute()
+    return jsonify(success=True, message="장바구니에 담겼습니다")
+
+
 @main.route("/products/<product_id>/cart", methods=["POST"])
 @login_required
 def add_to_cart(product_id):

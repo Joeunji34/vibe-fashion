@@ -575,7 +575,7 @@ class AuthRoutesTestCase(unittest.TestCase):
 
     def test_mypage_displays_profile_and_empty_order_tabs(self):
         profile = {
-            "name": "홍길동",
+            "full_name": "홍길동",
             "email": "shopper@example.com",
             "phone": "010-1234-5678",
         }
@@ -603,7 +603,7 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("아직 환불 내역이 없습니다".encode(), response.data)
         self.assertIn("비밀번호 변경".encode(), response.data)
         self.assertIn('class="form-control" id="current_password"'.encode(), response.data)
-        query.select.assert_called_once_with("name, email, phone")
+        query.select.assert_called_once_with("full_name, email, phone")
         query.eq.assert_called_once_with("id", "user-123")
 
     def test_mypage_hides_password_change_for_social_only_users(self):

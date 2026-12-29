@@ -36,7 +36,7 @@
                   <h2 class="h5 mb-3">내 정보</h2>
                   <dl class="row mb-4">
                     <dt class="col-sm-3">이름</dt>
-                    <dd class="col-sm-9">{{ profile.get("name") or "미등록" }}</dd>
+                    <dd class="col-sm-9">{{ profile.get("full_name") or "미등록" }}</dd>
                     <dt class="col-sm-3">이메일</dt>
                     <dd class="col-sm-9">{{ profile.get("email") or session.get("user_email", "") }}</dd>
                     <dt class="col-sm-3">전화번호</dt>
@@ -46,7 +46,7 @@
                   <form>
                     <div class="mb-3">
                       <label class="form-label" for="name">이름</label>
-                      <input class="form-control" id="name" name="name" type="text" value="{{ profile.get('name', '') }}">
+                      <input class="form-control" id="name" name="name" type="text" value="{{ profile.get('full_name', '') }}">
                     </div>
                     <div class="mb-3">
                       <label class="form-label" for="phone">전화번호</label>
