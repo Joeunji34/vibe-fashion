@@ -469,9 +469,22 @@ def reset_password():
 @auth.route("/mypage")
 @login_required
 def mypage():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    response = (
+        client.table("profiles")
+        .select("full_name, email, phone")
+        .eq("id", session["user_id"])
+        .limit(1)
+        .execute()
+    )
+    profiles = response.data or []
+    profile = profiles[0] if profiles else {}
     return render_template(
         "auth/mypage.html",
-        email=session.get("user_email", ""),
+        profile=profile,
         alert=_query_alert(),
     )
 
