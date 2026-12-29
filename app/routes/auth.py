@@ -18,6 +18,8 @@ from supabase.lib.client_options import SyncClientOptions
 from supabase import create_client
 from supabase_auth.errors import AuthApiError, AuthError
 
+from app.order_status import ORDER_STATUS_BADGES
+
 
 auth = Blueprint("auth", __name__)
 SITE_URL = os.getenv("SITE_URL", "http://localhost:5000").rstrip("/")
@@ -508,26 +510,38 @@ def mypage():
         .order("created_at", desc=True)
         .execute()
     )
-    status_labels = {
-        "pending": "주문 처리 중",
-        "paid": "결제 완료",
-        "cancelled": "취소",
-        "refunded": "환불 완료",
-    }
-    orders = []
-    for order in orders_response.data or []:
+    orders = orders_response.data or []
+    order_items_by_order = {order["id"]: [] for order in orders}
+    if order_items_by_order:
+        order_items_response = (
+            client.table("order_items")
+            .select("order_id, product_name, color, size, quantity, price")
+            .in_("order_id", list(order_items_by_order))
+            .execute()
+        )
+        for item in order_items_response.data or []:
+            item["price_display"] = "{:,}원".format(item["price"])
+            item["subtotal_display"] = "{:,}원".format(
+                item["price"] * item["quantity"]
+            )
+            order_items_by_order.setdefault(item["order_id"], []).append(item)
+
+    for order in orders:
         created_at = order.get("created_at")
-        order_status = order.get("status", "")
+        order_status = order.get("status")
         order["created_at_display"] = (
             created_at.replace("T", " ")[:16]
             if isinstance(created_at, str)
             else ""
         )
-        order["status_label"] = status_labels.get(order_status, order_status)
+        order["status_label"], order["status_color"] = ORDER_STATUS_BADGES.get(
+            order_status,
+            ("상태 확인 중", "secondary"),
+        )
         order["total_display"] = "{:,}원".format(
             (order.get("total_amount") or 0) + (order.get("shipping_fee") or 0)
         )
-        orders.append(order)
+        order["items"] = order_items_by_order.get(order["id"], [])
 
     return render_template(
         "auth/mypage.html",

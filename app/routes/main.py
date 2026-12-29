@@ -17,6 +17,7 @@ from flask import (
 from postgrest.exceptions import APIError
 from supabase import create_client
 
+from app.order_status import ORDER_STATUS_BADGES
 from app.routes.auth import get_authenticated_supabase_client, login_required
 
 main = Blueprint("main", __name__)
@@ -700,17 +701,7 @@ def order_complete(order_id):
         .execute()
     )
     order = order_response.data[0]
-    status_badges = {
-        "pending": ("결제대기", "secondary"),
-        "paid": ("결제완료", "primary"),
-        "preparing": ("상품준비중", "primary"),
-        "shipped": ("배송중", "info"),
-        "delivered": ("배송완료", "success"),
-        "refund_requested": ("환불신청됨", "warning"),
-        "refunded": ("환불완료", "warning"),
-        "cancelled": ("주문취소", "secondary"),
-    }
-    order["status_label"], order["status_color"] = status_badges.get(
+    order["status_label"], order["status_color"] = ORDER_STATUS_BADGES.get(
         order["status"],
         ("상태 확인 중", "secondary"),
     )

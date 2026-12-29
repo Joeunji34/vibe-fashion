@@ -652,6 +652,37 @@ class AuthRoutesTestCase(unittest.TestCase):
                     "shipping_fee": 3000,
                     "created_at": "2026-12-28T10:30:00+00:00",
                 },
+                {
+                    "id": "order-3",
+                    "order_number": "VF-ORDER-3",
+                    "status": "delivered",
+                    "total_amount": 20000,
+                    "shipping_fee": 3000,
+                    "created_at": "2026-12-27T10:30:00+00:00",
+                },
+            ]
+        )
+        order_items_query = unittest.mock.Mock()
+        order_items_query.select.return_value = order_items_query
+        order_items_query.in_.return_value = order_items_query
+        order_items_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "order_id": "order-1",
+                    "product_name": "베이직 크롭 티셔츠",
+                    "color": "블랙",
+                    "size": "S",
+                    "quantity": 2,
+                    "price": 19900,
+                },
+                {
+                    "order_id": "order-3",
+                    "product_name": "배송 완료 상품",
+                    "color": "베이지",
+                    "size": "M",
+                    "quantity": 1,
+                    "price": 20000,
+                },
             ]
         )
         client = SimpleNamespace(
@@ -659,6 +690,7 @@ class AuthRoutesTestCase(unittest.TestCase):
                 side_effect=lambda table_name: {
                     "profiles": profile_query,
                     "orders": orders_query,
+                    "order_items": order_items_query,
                 }[table_name]
             )
         )
@@ -673,12 +705,23 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("VF-ORDER-1".encode(), response.data)
         self.assertIn("VF-ORDER-2".encode(), response.data)
-        self.assertIn("결제 완료".encode(), response.data)
-        self.assertIn("주문 처리 중".encode(), response.data)
+        self.assertIn("VF-ORDER-3".encode(), response.data)
+        self.assertIn("결제완료".encode(), response.data)
+        self.assertIn("결제대기".encode(), response.data)
+        self.assertIn("배송완료".encode(), response.data)
         self.assertIn("37,800원".encode(), response.data)
-        self.assertIn('href="/order/complete/order-1"'.encode(), response.data)
-        self.assertNotIn('href="/order/complete/order-2"'.encode(), response.data)
+        self.assertIn("베이직 크롭 티셔츠".encode(), response.data)
+        self.assertIn("블랙 / S · 2개".encode(), response.data)
+        self.assertIn("19,900원 × 2개".encode(), response.data)
+        self.assertEqual(response.data.count("환불 신청".encode()), 1)
+        self.assertIn('data-refund-order-id="order-3"'.encode(), response.data)
+        self.assertNotIn('data-refund-order-id="order-1"'.encode(), response.data)
         orders_query.eq.assert_called_once_with("profile_id", "user-123")
+        orders_query.order.assert_called_once_with("created_at", desc=True)
+        order_items_query.in_.assert_called_once_with(
+            "order_id",
+            ["order-1", "order-2", "order-3"],
+        )
 
     def test_mypage_hides_password_change_for_social_only_users(self):
         query = unittest.mock.Mock()

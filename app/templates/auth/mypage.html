@@ -75,27 +75,68 @@
                 </section>
                 <section class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
                   {% if orders %}
-                    <div class="d-grid gap-3">
+                    <div class="accordion" id="orders-accordion">
                       {% for order in orders %}
-                        <article class="border rounded p-3">
-                          <div class="d-flex flex-column flex-sm-row justify-content-between gap-3">
-                            <div>
-                              <h3 class="h6 mb-1">주문번호 {{ order.order_number }}</h3>
-                              {% if order.created_at_display %}
-                                <p class="small text-secondary mb-0">{{ order.created_at_display }}</p>
+                        <div class="accordion-item">
+                          <h3 class="accordion-header" id="order-heading-{{ loop.index }}">
+                            <button
+                              class="accordion-button collapsed"
+                              type="button"
+                              data-bs-toggle="collapse"
+                              data-bs-target="#order-details-{{ loop.index }}"
+                              aria-expanded="false"
+                              aria-controls="order-details-{{ loop.index }}"
+                            >
+                              <span class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 w-100 me-2">
+                                <span>
+                                  <span class="d-block fw-semibold">주문번호 {{ order.order_number }}</span>
+                                  {% if order.created_at_display %}
+                                  <span class="small text-secondary">{{ order.created_at_display }}</span>
+                                  {% endif %}
+                                </span>
+                                <span class="d-flex align-items-center gap-2 flex-wrap">
+                                  <span class="badge text-bg-{{ order.status_color }}" data-order-status="{{ order.status }}">{{ order.status_label }}</span>
+                                  <span class="fw-semibold">{{ order.total_display }}</span>
+                                  <span class="small text-primary">상세보기</span>
+                                </span>
+                              </span>
+                            </button>
+                          </h3>
+                          <div
+                            id="order-details-{{ loop.index }}"
+                            class="accordion-collapse collapse"
+                            aria-labelledby="order-heading-{{ loop.index }}"
+                            data-bs-parent="#orders-accordion"
+                          >
+                            <div class="accordion-body">
+                              {% if order["items"] %}
+                                <div class="d-grid gap-3">
+                                  {% for item in order["items"] %}
+                                  <article class="d-flex justify-content-between gap-3 border-bottom pb-3">
+                                    <div>
+                                      <h4 class="h6 mb-1">{{ item.product_name }}</h4>
+                                      <p class="small text-secondary mb-0">{{ item.color }} / {{ item.size }} · {{ item.quantity }}개</p>
+                                    </div>
+                                    <div class="text-end text-nowrap">
+                                      <p class="small mb-1">{{ item.price_display }} × {{ item.quantity }}개</p>
+                                      <p class="fw-semibold mb-0">{{ item.subtotal_display }}</p>
+                                    </div>
+                                  </article>
+                                  {% endfor %}
+                                </div>
+                              {% else %}
+                                <p class="text-secondary mb-0">주문 상품 정보가 없습니다.</p>
+                              {% endif %}
+                              {% if order.status == "delivered" %}
+                                <button
+                                  class="btn btn-outline-danger btn-sm mt-3"
+                                  type="button"
+                                  data-refund-order-id="{{ order.id }}"
+                                >환불 신청</button>
                               {% endif %}
                             </div>
-                            <div class="text-sm-end">
-                              <span class="badge {% if order.status == 'paid' %}text-bg-success{% elif order.status == 'pending' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">
-                                {{ order.status_label }}
-                              </span>
-                              <p class="fw-semibold mb-0 mt-2">{{ order.total_display }}</p>
-                            </div>
                           </div>
-                          {% if order.status == "paid" %}
-                            <a class="btn btn-outline-dark btn-sm mt-3" href="{{ url_for('main.order_complete', order_id=order.id) }}">주문 상세</a>
-                          {% endif %}
-                        </article>
+                        </div>
                       {% endfor %}
                     </div>
                   {% else %}
