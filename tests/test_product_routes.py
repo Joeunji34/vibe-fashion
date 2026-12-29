@@ -15,6 +15,7 @@ class FakeSupabaseQuery:
         self.inserted_data = None
         self.upserted_data = None
         self.upsert_options = None
+        self.updated_data = None
 
     def select(self, *_args, **_kwargs):
         return self
@@ -38,6 +39,10 @@ class FakeSupabaseQuery:
         self.upsert_options = options
         return self
 
+    def update(self, data):
+        self.updated_data = data
+        return self
+
     def execute(self):
         if self.table_name == "carts" and self.inserted_data is not None:
             self.client.inserted_cart_items.append(self.inserted_data)
@@ -49,6 +54,10 @@ class FakeSupabaseQuery:
             for row in rows
             if all(row.get(column) == value for column, value in self.filters.items())
         ]
+        if self.table_name == "carts" and self.updated_data is not None:
+            for row in filtered_rows:
+                row.update(self.updated_data)
+            return SimpleNamespace(data=[{"id": row["id"]} for row in filtered_rows])
         if self.table_name == "carts" and self.upserted_data is not None:
             self.client.upserted_cart_items.append(
                 (self.upserted_data, self.upsert_options)
@@ -387,6 +396,120 @@ class ProductRoutesTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response.headers["Location"].startswith("/auth/login"))
+
+    def test_cart_quantity_update_returns_sale_price_subtotal(self):
+        cart_item = {
+            "id": "cart-item-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 1,
+        }
+        self.supabase.tables["carts"] = [cart_item]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/cart-item-1",
+                json={"quantity": 2},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"success": True, "subtotal": 0})
+        self.assertEqual(cart_item["quantity"], 2)
+
+    def test_cart_quantity_update_cannot_access_another_users_item(self):
+        self.supabase.tables["carts"] = [
+            {
+                "id": "cart-item-1",
+                "profile_id": "another-user",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 1,
+            }
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/cart-item-1",
+                json={"quantity": 2},
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 1)
+
+    def test_cart_quantity_update_rejects_below_one_without_update(self):
+        cart_item = {
+            "id": "cart-item-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 1,
+        }
+        self.supabase.tables["carts"] = [cart_item]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/cart-item-1",
+                json={"quantity": 0},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(cart_item["quantity"], 1)
+
+    def test_cart_quantity_update_rejects_quantity_above_stock_without_update(self):
+        cart_item = {
+            "id": "cart-item-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 1,
+        }
+        self.supabase.tables["carts"] = [cart_item]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/cart-item-1",
+                json={"quantity": 4},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 3개)"},
+        )
+        self.assertEqual(cart_item["quantity"], 1)
 
 
 if __name__ == "__main__":

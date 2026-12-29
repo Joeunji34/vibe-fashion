@@ -197,6 +197,90 @@ def cart():
     )
 
 
+@main.route("/cart/<cart_id>", methods=["PATCH"])
+@login_required
+def update_cart_item(cart_id):
+    payload = request.get_json(silent=True) if request.is_json else request.form
+    if not isinstance(payload, dict) and not hasattr(payload, "get"):
+        return jsonify(success=False, message="요청 정보를 확인해 주세요."), 400
+
+    raw_quantity = payload.get("quantity")
+    if isinstance(raw_quantity, bool):
+        quantity = None
+    elif isinstance(raw_quantity, int):
+        quantity = raw_quantity
+    elif isinstance(raw_quantity, str) and raw_quantity.isdecimal():
+        quantity = int(raw_quantity)
+    else:
+        quantity = None
+    if quantity is None or quantity < 1:
+        return jsonify(success=False, message="수량은 1개 이상이어야 합니다."), 400
+
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    cart_result = (
+        client.table("carts")
+        .select("id, product_id, option_id")
+        .eq("id", cart_id)
+        .eq("profile_id", session["user_id"])
+        .limit(1)
+        .execute()
+    )
+    if not cart_result.data:
+        return jsonify(success=False, message="장바구니 항목을 찾을 수 없습니다."), 404
+
+    cart_item = cart_result.data[0]
+    option_result = (
+        client.table("product_options")
+        .select("stock")
+        .eq("id", cart_item["option_id"])
+        .limit(1)
+        .execute()
+    )
+    if not option_result.data:
+        return jsonify(success=False, message="선택한 옵션을 찾을 수 없습니다."), 404
+
+    stock = option_result.data[0]["stock"]
+    if quantity > stock:
+        return (
+            jsonify(
+                success=False,
+                message=f"재고가 부족합니다(현재 {stock}개)",
+            ),
+            409,
+        )
+
+    product_result = (
+        client.table("products")
+        .select("price, sale_price")
+        .eq("id", cart_item["product_id"])
+        .limit(1)
+        .execute()
+    )
+    if not product_result.data:
+        return jsonify(success=False, message="상품을 찾을 수 없습니다."), 404
+
+    product = product_result.data[0]
+    unit_price = (
+        product["price"] if product["sale_price"] is None else product["sale_price"]
+    )
+    subtotal = unit_price * quantity
+    update_result = (
+        client.table("carts")
+        .update({"quantity": quantity})
+        .eq("id", cart_id)
+        .eq("profile_id", session["user_id"])
+        .select("id")
+        .execute()
+    )
+    if not update_result.data:
+        return jsonify(success=False, message="장바구니 항목을 찾을 수 없습니다."), 404
+
+    return jsonify(success=True, subtotal=subtotal)
+
+
 @main.route("/cart/add", methods=["POST"])
 @login_required
 def add_cart_item():
