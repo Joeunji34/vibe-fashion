@@ -33,8 +33,7 @@
               <div class="col-8 col-sm-9 col-md-10">
                 <div class="card-body">
                   <h2 class="h5">{{ item.product_name }}</h2>
-                  <p class="text-secondary mb-2" data-option-label>{{ item.color }} / {{ item.size }}</p>
-                  <div class="row g-2 mb-3">
+                  <div class="row g-2 align-items-end mb-3">
                     <div class="col-auto">
                       <label class="form-label small mb-1" for="cart-color-{{ item.id }}">색상</label>
                       <select class="form-select form-select-sm" id="cart-color-{{ item.id }}" data-cart-color>
@@ -56,34 +55,38 @@
                         {% endfor %}
                       </select>
                     </div>
-                  </div>
-                  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-                    <label class="form-label mb-0" for="cart-quantity-{{ item.id }}">수량</label>
-                    <input
-                      class="form-control form-control-sm"
-                      id="cart-quantity-{{ item.id }}"
-                      type="number"
-                      min="1"
-                      step="1"
-                      value="{{ item.quantity }}"
-                      data-cart-quantity
-                    >
-                    <button
-                      class="btn btn-outline-dark btn-sm"
-                      type="button"
-                      data-cart-item-update
-                      data-update-url="{{ url_for('main.update_cart_item', cart_id=item.id) }}"
-                    >변경 저장</button>
+                    <div class="col-auto">
+                      <label class="form-label small mb-1" for="cart-quantity-{{ item.id }}">수량</label>
+                      <input
+                        class="form-control form-control-sm"
+                        id="cart-quantity-{{ item.id }}"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value="{{ item.quantity }}"
+                        data-cart-quantity
+                      >
+                    </div>
+                    <div class="col-auto">
+                      <button
+                        class="btn btn-outline-dark btn-sm text-nowrap"
+                        type="button"
+                        data-cart-item-update
+                        data-update-url="{{ url_for('main.update_cart_item', cart_id=item.id) }}"
+                      >변경 저장</button>
+                    </div>
+                    <div class="col-auto">
+                      <button
+                        class="btn btn-outline-danger btn-sm text-nowrap"
+                        type="button"
+                        data-cart-delete
+                        data-delete-url="{{ url_for('main.delete_cart_item', cart_id=item.id) }}"
+                      >삭제</button>
+                    </div>
                   </div>
                   <p class="small text-secondary mb-1" data-line-calculation>{{ item.unit_price_display }} × {{ item.quantity }}개</p>
                   <p class="fw-semibold mb-0" data-line-total-display>{{ item.line_total_display }}</p>
                   <div class="alert alert-danger d-none mt-3 mb-0" data-cart-update-error role="alert"></div>
-                  <button
-                    class="btn btn-outline-danger btn-sm mt-3"
-                    type="button"
-                    data-cart-delete
-                    data-delete-url="{{ url_for('main.delete_cart_item', cart_id=item.id) }}"
-                  >삭제</button>
                 </div>
               </div>
             </div>
@@ -248,8 +251,6 @@
               configureSizeOptions(targetItem);
               targetItem.querySelector("[data-cart-size]").value =
                 result.option_id;
-              targetItem.querySelector("[data-option-label]").textContent =
-                `${result.color} / ${result.size}`;
               targetItem.querySelector("[data-cart-quantity]").value =
                 String(result.quantity);
               targetItem.querySelector("[data-line-calculation]").textContent =

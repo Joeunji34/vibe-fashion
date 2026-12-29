@@ -252,7 +252,7 @@ class ProductRoutesTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("테스트 상품".encode(), response.data)
-        self.assertIn("레드 / M".encode(), response.data)
+        self.assertNotIn("레드 / M".encode(), response.data)
         self.assertIn("0원".encode(), response.data)
         self.assertIn('data-line-total="0"'.encode(), response.data)
         self.assertIn('type="number"'.encode(), response.data)
