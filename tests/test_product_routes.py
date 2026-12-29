@@ -16,6 +16,7 @@ class FakeSupabaseQuery:
         self.upserted_data = None
         self.upsert_options = None
         self.updated_data = None
+        self.delete_requested = False
 
     def select(self, *_args, **_kwargs):
         return self
@@ -43,6 +44,10 @@ class FakeSupabaseQuery:
         self.updated_data = data
         return self
 
+    def delete(self):
+        self.delete_requested = True
+        return self
+
     def execute(self):
         if self.table_name == "carts" and self.inserted_data is not None:
             self.client.inserted_cart_items.append(self.inserted_data)
@@ -57,6 +62,10 @@ class FakeSupabaseQuery:
         if self.table_name == "carts" and self.updated_data is not None:
             for row in filtered_rows:
                 row.update(self.updated_data)
+            return SimpleNamespace(data=[{"id": row["id"]} for row in filtered_rows])
+        if self.table_name == "carts" and self.delete_requested:
+            for row in filtered_rows:
+                rows.remove(row)
             return SimpleNamespace(data=[{"id": row["id"]} for row in filtered_rows])
         if self.table_name == "carts" and self.upserted_data is not None:
             self.client.upserted_cart_items.append(
@@ -236,6 +245,11 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn("테스트 상품".encode(), response.data)
         self.assertIn("레드 / M".encode(), response.data)
         self.assertIn("0원".encode(), response.data)
+        self.assertIn('data-line-total="0"'.encode(), response.data)
+        self.assertIn(
+            "이 상품을 장바구니에서 삭제하시겠습니까?".encode(), response.data
+        )
+        self.assertIn('data-cart-delete'.encode(), response.data)
 
     def test_add_to_cart_uses_authenticated_client_and_validates_stock(self):
         with self.client.session_transaction() as browser_session:
@@ -510,6 +524,70 @@ class ProductRoutesTestCase(unittest.TestCase):
             {"success": False, "message": "재고가 부족합니다(현재 3개)"},
         )
         self.assertEqual(cart_item["quantity"], 1)
+
+    def test_cart_delete_removes_only_the_signed_in_users_item(self):
+        self.supabase.tables["carts"] = [
+            {
+                "id": "owned-item",
+                "profile_id": "user-123",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 1,
+            },
+            {
+                "id": "other-item",
+                "profile_id": "another-user",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 1,
+            },
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.delete("/cart/owned-item")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"success": True})
+        self.assertEqual(
+            [item["id"] for item in self.supabase.tables["carts"]],
+            ["other-item"],
+        )
+
+    def test_cart_delete_rejects_another_users_item_without_deleting_it(self):
+        self.supabase.tables["carts"] = [
+            {
+                "id": "other-item",
+                "profile_id": "another-user",
+                "product_id": self.product_id,
+                "option_id": "option-red-m",
+                "quantity": 1,
+            }
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.delete("/cart/other-item")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            [item["id"] for item in self.supabase.tables["carts"]],
+            ["other-item"],
+        )
 
 
 if __name__ == "__main__":

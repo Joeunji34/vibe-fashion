@@ -185,6 +185,7 @@ def cart():
                 "thumbnail_url": product["thumbnail_url"],
                 "color": option["color"],
                 "size": option["size"],
+                "line_total": line_total,
                 "unit_price_display": _format_price(unit_price),
                 "line_total_display": _format_price(line_total),
             }
@@ -193,8 +194,41 @@ def cart():
     return render_template(
         "cart.html",
         items=items,
+        total_price=total_price,
         total_price_display=_format_price(total_price),
     )
+
+
+@main.route("/cart/<cart_id>", methods=["DELETE"])
+@login_required
+def delete_cart_item(cart_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    cart_result = (
+        client.table("carts")
+        .select("id")
+        .eq("id", cart_id)
+        .eq("profile_id", session["user_id"])
+        .limit(1)
+        .execute()
+    )
+    if not cart_result.data:
+        return jsonify(success=False, message="장바구니 항목을 찾을 수 없습니다."), 404
+
+    delete_result = (
+        client.table("carts")
+        .delete()
+        .eq("id", cart_id)
+        .eq("profile_id", session["user_id"])
+        .select("id")
+        .execute()
+    )
+    if not delete_result.data:
+        return jsonify(success=False, message="장바구니 항목을 찾을 수 없습니다."), 404
+
+    return jsonify(success=True)
 
 
 @main.route("/cart/<cart_id>", methods=["PATCH"])
