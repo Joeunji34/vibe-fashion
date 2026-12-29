@@ -500,9 +500,39 @@ def mypage():
     )
     profiles = response.data or []
     profile = profiles[0] if profiles else {}
+
+    orders_response = (
+        client.table("orders")
+        .select("id, order_number, status, total_amount, shipping_fee, created_at")
+        .eq("profile_id", session["user_id"])
+        .order("created_at", desc=True)
+        .execute()
+    )
+    status_labels = {
+        "pending": "주문 처리 중",
+        "paid": "결제 완료",
+        "cancelled": "취소",
+        "refunded": "환불 완료",
+    }
+    orders = []
+    for order in orders_response.data or []:
+        created_at = order.get("created_at")
+        order_status = order.get("status", "")
+        order["created_at_display"] = (
+            created_at.replace("T", " ")[:16]
+            if isinstance(created_at, str)
+            else ""
+        )
+        order["status_label"] = status_labels.get(order_status, order_status)
+        order["total_display"] = "{:,}원".format(
+            (order.get("total_amount") or 0) + (order.get("shipping_fee") or 0)
+        )
+        orders.append(order)
+
     return render_template(
         "auth/mypage.html",
         profile=profile,
+        orders=orders,
         alert=_query_alert(),
         has_password_auth=session.get("has_password_auth", False),
     )

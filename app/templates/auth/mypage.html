@@ -74,7 +74,33 @@
                   {% endif %}
                 </section>
                 <section class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
-                  <p class="mb-0">아직 주문 내역이 없습니다</p>
+                  {% if orders %}
+                    <div class="d-grid gap-3">
+                      {% for order in orders %}
+                        <article class="border rounded p-3">
+                          <div class="d-flex flex-column flex-sm-row justify-content-between gap-3">
+                            <div>
+                              <h3 class="h6 mb-1">주문번호 {{ order.order_number }}</h3>
+                              {% if order.created_at_display %}
+                                <p class="small text-secondary mb-0">{{ order.created_at_display }}</p>
+                              {% endif %}
+                            </div>
+                            <div class="text-sm-end">
+                              <span class="badge {% if order.status == 'paid' %}text-bg-success{% elif order.status == 'pending' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">
+                                {{ order.status_label }}
+                              </span>
+                              <p class="fw-semibold mb-0 mt-2">{{ order.total_display }}</p>
+                            </div>
+                          </div>
+                          {% if order.status == "paid" %}
+                            <a class="btn btn-outline-dark btn-sm mt-3" href="{{ url_for('main.order_complete', order_id=order.id) }}">주문 상세</a>
+                          {% endif %}
+                        </article>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <p class="mb-0">아직 주문 내역이 없습니다.</p>
+                  {% endif %}
                 </section>
                 <section class="tab-pane fade" id="refunds-pane" role="tabpanel" aria-labelledby="refunds-tab" tabindex="0">
                   <p class="mb-0">아직 환불 내역이 없습니다</p>

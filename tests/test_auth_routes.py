@@ -285,6 +285,7 @@ class AuthRoutesTestCase(unittest.TestCase):
         profile_query.select.return_value = profile_query
         profile_query.eq.return_value = profile_query
         profile_query.limit.return_value = profile_query
+        profile_query.order.return_value = profile_query
         profile_query.execute.return_value = SimpleNamespace(data=[])
         profile_client = SimpleNamespace(
             table=unittest.mock.Mock(return_value=profile_query)
@@ -579,12 +580,24 @@ class AuthRoutesTestCase(unittest.TestCase):
             "email": "shopper@example.com",
             "phone": "010-1234-5678",
         }
-        query = unittest.mock.Mock()
-        query.select.return_value = query
-        query.eq.return_value = query
-        query.limit.return_value = query
-        query.execute.return_value = SimpleNamespace(data=[profile])
-        client = SimpleNamespace(table=unittest.mock.Mock(return_value=query))
+        profile_query = unittest.mock.Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[profile])
+        orders_query = unittest.mock.Mock()
+        orders_query.select.return_value = orders_query
+        orders_query.eq.return_value = orders_query
+        orders_query.order.return_value = orders_query
+        orders_query.execute.return_value = SimpleNamespace(data=[])
+        client = SimpleNamespace(
+            table=unittest.mock.Mock(
+                side_effect=lambda table_name: {
+                    "profiles": profile_query,
+                    "orders": orders_query,
+                }[table_name]
+            )
+        )
         with patch(
             "app.routes.auth.get_authenticated_supabase_client",
             return_value=client,
@@ -603,14 +616,76 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("아직 환불 내역이 없습니다".encode(), response.data)
         self.assertIn("비밀번호 변경".encode(), response.data)
         self.assertIn('class="form-control" id="current_password"'.encode(), response.data)
-        query.select.assert_called_once_with("full_name, email, phone")
-        query.eq.assert_called_once_with("id", "user-123")
+        profile_query.select.assert_called_once_with("full_name, email, phone")
+        profile_query.eq.assert_called_once_with("id", "user-123")
+        orders_query.select.assert_called_once_with(
+            "id, order_number, status, total_amount, shipping_fee, created_at"
+        )
+        orders_query.eq.assert_called_once_with("profile_id", "user-123")
+        orders_query.order.assert_called_once_with("created_at", desc=True)
+
+    def test_mypage_displays_orders_for_the_signed_in_user(self):
+        profile_query = unittest.mock.Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[])
+        orders_query = unittest.mock.Mock()
+        orders_query.select.return_value = orders_query
+        orders_query.eq.return_value = orders_query
+        orders_query.order.return_value = orders_query
+        orders_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "order-1",
+                    "order_number": "VF-ORDER-1",
+                    "status": "paid",
+                    "total_amount": 34800,
+                    "shipping_fee": 3000,
+                    "created_at": "2026-12-29T10:30:00+00:00",
+                },
+                {
+                    "id": "order-2",
+                    "order_number": "VF-ORDER-2",
+                    "status": "pending",
+                    "total_amount": 12000,
+                    "shipping_fee": 3000,
+                    "created_at": "2026-12-28T10:30:00+00:00",
+                },
+            ]
+        )
+        client = SimpleNamespace(
+            table=unittest.mock.Mock(
+                side_effect=lambda table_name: {
+                    "profiles": profile_query,
+                    "orders": orders_query,
+                }[table_name]
+            )
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+            response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("VF-ORDER-1".encode(), response.data)
+        self.assertIn("VF-ORDER-2".encode(), response.data)
+        self.assertIn("결제 완료".encode(), response.data)
+        self.assertIn("주문 처리 중".encode(), response.data)
+        self.assertIn("37,800원".encode(), response.data)
+        self.assertIn('href="/order/complete/order-1"'.encode(), response.data)
+        self.assertNotIn('href="/order/complete/order-2"'.encode(), response.data)
+        orders_query.eq.assert_called_once_with("profile_id", "user-123")
 
     def test_mypage_hides_password_change_for_social_only_users(self):
         query = unittest.mock.Mock()
         query.select.return_value = query
         query.eq.return_value = query
         query.limit.return_value = query
+        query.order.return_value = query
         query.execute.return_value = SimpleNamespace(data=[])
         client = SimpleNamespace(table=unittest.mock.Mock(return_value=query))
         with patch(
@@ -767,6 +842,7 @@ class AuthRoutesTestCase(unittest.TestCase):
         profile_query.select.return_value = profile_query
         profile_query.eq.return_value = profile_query
         profile_query.limit.return_value = profile_query
+        profile_query.order.return_value = profile_query
         profile_query.execute.return_value = SimpleNamespace(data=[])
         profile_client = SimpleNamespace(
             table=unittest.mock.Mock(return_value=profile_query)
@@ -867,6 +943,7 @@ class AuthRoutesTestCase(unittest.TestCase):
         profile_query.select.return_value = profile_query
         profile_query.eq.return_value = profile_query
         profile_query.limit.return_value = profile_query
+        profile_query.order.return_value = profile_query
         profile_query.execute.return_value = SimpleNamespace(data=[])
         profile_client = SimpleNamespace(
             table=unittest.mock.Mock(return_value=profile_query)
