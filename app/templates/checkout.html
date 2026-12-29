@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="VIBE-FASHION 주문서">
+    <title>주문서 | VIBE-FASHION</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
+  </head>
+  <body>
+    <header class="site-header">
+      <nav class="navbar container py-3" aria-label="주요 메뉴">
+        <a class="navbar-brand brand-mark" href="{{ url_for('main.home') }}">VIBE<span>-</span>FASHION</a>
+        <a class="btn btn-outline-dark btn-sm rounded-pill px-3" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+      </nav>
+    </header>
+
+    <main class="container product-section py-5">
+      <div class="section-heading mb-4">
+        <p class="eyebrow mb-2">ORDER CHECKOUT</p>
+        <h1 class="mb-0">주문서</h1>
+      </div>
+
+      {% if payment_completed %}
+      <div class="alert alert-success" role="status">
+        테스트 결제가 완료되었습니다. 실제 결제나 주문 저장은 진행되지 않았습니다.
+      </div>
+      <a class="btn btn-dark rounded-pill px-4" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+      {% else %}
+      <div class="row g-4">
+        <div class="col-lg-7">
+          {% if errors.get("payment") %}
+          <div class="alert alert-danger" role="alert">{{ errors["payment"] }}</div>
+          {% endif %}
+          <section class="card border-0 shadow-sm">
+            <div class="card-body p-4">
+              <h2 class="h4 mb-4">배송지 정보</h2>
+              <form id="checkout-form" method="post" action="{{ url_for('main.order_checkout') }}">
+                <div class="mb-3">
+                  <label class="form-label" for="recipient-name">수령인 이름</label>
+                  <input
+                    class="form-control{% if errors.get('recipient_name') %} is-invalid{% endif %}"
+                    id="recipient-name"
+                    name="recipient_name"
+                    type="text"
+                    maxlength="50"
+                    value="{{ form_values.recipient_name }}"
+                    required
+                  >
+                  {% if errors.get("recipient_name") %}
+                  <div class="invalid-feedback">{{ errors["recipient_name"] }}</div>
+                  {% endif %}
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="phone-number">휴대폰 번호</label>
+                  <input
+                    class="form-control{% if errors.get('phone_number') %} is-invalid{% endif %}"
+                    id="phone-number"
+                    name="phone_number"
+                    type="tel"
+                    inputmode="numeric"
+                    pattern="010-[0-9]{4}-[0-9]{4}"
+                    maxlength="13"
+                    placeholder="010-0000-0000"
+                    title="010-0000-0000 형식으로 입력해 주세요."
+                    value="{{ form_values.phone_number }}"
+                    required
+                  >
+                  {% if errors.get("phone_number") %}
+                  <div class="invalid-feedback">{{ errors["phone_number"] }}</div>
+                  {% endif %}
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="shipping-address">배송 주소</label>
+                  <textarea
+                    class="form-control{% if errors.get('address') %} is-invalid{% endif %}"
+                    id="shipping-address"
+                    name="address"
+                    rows="3"
+                    minlength="5"
+                    required
+                  >{{ form_values.address }}</textarea>
+                  {% if errors.get("address") %}
+                  <div class="invalid-feedback">{{ errors["address"] }}</div>
+                  {% endif %}
+                </div>
+                <div class="mb-4">
+                  <label class="form-label" for="delivery-memo">배송 메모 <span class="text-secondary">(선택)</span></label>
+                  <textarea class="form-control" id="delivery-memo" name="memo" rows="2" maxlength="500">{{ form_values.memo }}</textarea>
+                </div>
+                <button
+                  class="btn btn-dark btn-lg w-100 rounded-pill"
+                  id="checkout-submit"
+                  type="submit"
+                  {% if not dummy_payment_enabled %}disabled{% endif %}
+                >결제하기</button>
+                {% if dummy_payment_enabled %}
+                <p class="small text-secondary text-center mt-3 mb-0">테스트용 더미 결제이며 실제 결제는 진행되지 않습니다.</p>
+                {% else %}
+                <p class="small text-danger text-center mt-3 mb-0">더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다.</p>
+                {% endif %}
+              </form>
+            </div>
+          </section>
+        </div>
+
+        <div class="col-lg-5">
+          <section class="card border-0 shadow-sm">
+            <div class="card-body p-4">
+              <h2 class="h4 mb-4">주문 상품</h2>
+              <div class="d-grid gap-3">
+                {% for item in items %}
+                <article class="d-flex gap-3 border-bottom pb-3">
+                  <img
+                    class="rounded object-fit-cover"
+                    src="{{ item.thumbnail_url or url_for('static', filename='images/app-icon.png') }}"
+                    alt="{{ item.product_name }}"
+                    width="72"
+                    height="88"
+                  >
+                  <div class="flex-grow-1">
+                    <h3 class="h6 mb-1">{{ item.product_name }}</h3>
+                    <p class="small text-secondary mb-1">{{ item.color }} / {{ item.size }} · {{ item.quantity }}개</p>
+                    <p class="small mb-0">{{ item.unit_price_display }} × {{ item.quantity }}개</p>
+                  </div>
+                  <span class="fw-semibold text-nowrap">{{ item.line_total_display }}</span>
+                </article>
+                {% endfor %}
+              </div>
+              <div class="d-flex justify-content-between mt-4 mb-2">
+                <span>상품 금액</span>
+                <span>{{ subtotal_display }}</span>
+              </div>
+              <div class="d-flex justify-content-between mb-3">
+                <span>배송비</span>
+                <span>{{ shipping_fee_display }}</span>
+              </div>
+              <div class="d-flex justify-content-between border-top pt-3">
+                <span class="fw-semibold">최종 결제 금액</span>
+                <span class="h5 mb-0">{{ grand_total_display }}</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+      {% endif %}
+    </main>
+
+    <footer class="site-footer">
+      <div class="container d-flex flex-column flex-md-row justify-content-between gap-2">
+        <a class="brand-mark footer-brand" href="{{ url_for('main.home') }}">VIBE<span>-</span>FASHION</a>
+        <p class="mb-0">나만의 무드를 입다. © VIBE-FASHION</p>
+      </div>
+    </footer>
+    <script>
+      const checkoutForm = document.getElementById("checkout-form");
+      if (checkoutForm) {
+        checkoutForm.addEventListener("submit", () => {
+          const submitButton = document.getElementById("checkout-submit");
+          submitButton.disabled = true;
+          submitButton.textContent = "결제 처리 중...";
+        });
+      }
+    </script>
+  </body>
+</html>

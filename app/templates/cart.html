@@ -138,7 +138,7 @@
             class="btn btn-dark rounded-pill px-4"
             id="cart-checkout"
             type="button"
-            data-checkout-url="/order/checkout"
+            data-checkout-url="{{ url_for('main.order_checkout') }}"
             {% if has_out_of_stock %}disabled{% endif %}
           >주문하기</button>
         </div>

@@ -1,7 +1,9 @@
 import os
+import re
 
 from flask import (
     Blueprint,
+    current_app,
     jsonify,
     redirect,
     render_template,
@@ -36,6 +38,60 @@ def _product_for_display(product):
         "price_display": _format_price(product["price"]),
         "sale_price_display": _format_price(selling_price),
         "has_discount": sale_price is not None,
+    }
+
+
+def _checkout_cart_data(client, profile_id):
+    response = (
+        client.table("carts")
+        .select(
+            "id, product_id, option_id, quantity, "
+            "products!carts_product_id_fkey(name, thumbnail_url, price, sale_price), "
+            "product_options!cart_option_product_fk(color, size, stock)"
+        )
+        .eq("profile_id", profile_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    if not response.data:
+        return None
+
+    items = []
+    subtotal = 0
+    for item in response.data:
+        product = item["products"]
+        option = item["product_options"]
+        unit_price = (
+            product["price"]
+            if product["sale_price"] is None
+            else product["sale_price"]
+        )
+        line_total = unit_price * item["quantity"]
+        subtotal += line_total
+        items.append(
+            {
+                "product_name": product["name"],
+                "thumbnail_url": product["thumbnail_url"],
+                "color": option["color"],
+                "size": option["size"],
+                "stock": option["stock"],
+                "quantity": item["quantity"],
+                "unit_price_display": _format_price(unit_price),
+                "line_total_display": _format_price(line_total),
+                "line_total": line_total,
+            }
+        )
+
+    shipping_fee = 3000 if subtotal < 50000 else 0
+    return {
+        "items": items,
+        "subtotal": subtotal,
+        "subtotal_display": _format_price(subtotal),
+        "shipping_fee": shipping_fee,
+        "shipping_fee_display": (
+            "무료" if shipping_fee == 0 else _format_price(shipping_fee)
+        ),
+        "grand_total_display": _format_price(subtotal + shipping_fee),
     }
 
 
@@ -230,6 +286,72 @@ def cart():
         shipping_fee_display="무료" if shipping_fee == 0 else _format_price(shipping_fee),
         grand_total_display=_format_price(total_price + shipping_fee),
         has_out_of_stock=has_out_of_stock,
+    )
+
+
+@main.route("/order/checkout", methods=["GET", "POST"])
+@login_required
+def order_checkout():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    checkout_data = _checkout_cart_data(client, session["user_id"])
+    if checkout_data is None:
+        return redirect(url_for("main.cart"))
+    if any(item["stock"] == 0 for item in checkout_data["items"]):
+        return redirect(url_for("main.cart"))
+
+    dummy_payment_enabled = current_app.testing or current_app.debug
+    form_values = {
+        "recipient_name": "",
+        "phone_number": "",
+        "address": "",
+        "memo": "",
+    }
+    errors = {}
+    payment_completed = False
+
+    if request.method == "POST":
+        form_values = {
+            field: request.form.get(field, "").strip()
+            for field in form_values
+        }
+        if not form_values["recipient_name"]:
+            errors["recipient_name"] = "수령인 이름을 입력해 주세요."
+        if not re.fullmatch(r"010-\d{4}-\d{4}", form_values["phone_number"]):
+            errors["phone_number"] = "휴대폰 번호를 010-0000-0000 형식으로 입력해 주세요."
+        if len(form_values["address"]) < 5:
+            errors["address"] = "배송 주소를 5자 이상 입력해 주세요."
+
+        if not dummy_payment_enabled:
+            errors["payment"] = "더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다."
+            return render_template(
+                "checkout.html",
+                **checkout_data,
+                form_values=form_values,
+                errors=errors,
+                payment_completed=False,
+                dummy_payment_enabled=dummy_payment_enabled,
+            ), 403
+        if errors:
+            return render_template(
+                "checkout.html",
+                **checkout_data,
+                form_values=form_values,
+                errors=errors,
+                payment_completed=False,
+                dummy_payment_enabled=dummy_payment_enabled,
+            ), 400
+        payment_completed = True
+
+    return render_template(
+        "checkout.html",
+        **checkout_data,
+        form_values=form_values,
+        errors=errors,
+        payment_completed=payment_completed,
+        dummy_payment_enabled=dummy_payment_enabled,
     )
 
 

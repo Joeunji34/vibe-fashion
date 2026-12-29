@@ -175,6 +175,33 @@ class ProductRoutesTestCase(unittest.TestCase):
             {"products": self.products, "product_options": self.options}
         )
 
+    def _checkout_cart_row(
+        self,
+        stock=3,
+        price=19900,
+        sale_price=None,
+        quantity=1,
+        product_name="테스트 상품",
+    ):
+        return {
+            "id": "cart-item-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": quantity,
+            "products": {
+                "name": product_name,
+                "thumbnail_url": None,
+                "price": price,
+                "sale_price": sale_price,
+            },
+            "product_options": {
+                "color": "레드",
+                "size": "M",
+                "stock": stock,
+            },
+        }
+
     def test_product_detail_displays_zero_sale_price_and_distinct_colors(self):
         with patch("app.routes.main.create_client", return_value=self.supabase):
             response = self.client.get(f"/products/{self.product_id}")
@@ -352,6 +379,154 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("50,000원".encode(), response.data)
         self.assertIn(">무료</span>".encode(), response.data)
+
+    def test_checkout_requires_login(self):
+        response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].startswith("/auth/login"))
+
+    def test_checkout_redirects_when_cart_is_empty(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/cart")
+
+    def test_checkout_redirects_when_any_cart_item_is_sold_out(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row(stock=0)]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/cart")
+
+    def test_checkout_displays_read_only_items_and_shipping_summary(self):
+        self.supabase.tables["carts"] = [
+            self._checkout_cart_row(quantity=2, product_name="베이직 크롭 티셔츠")
+        ]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("베이직 크롭 티셔츠".encode(), response.data)
+        self.assertIn("레드 / M · 2개".encode(), response.data)
+        self.assertIn("19,900원".encode(), response.data)
+        self.assertIn("3,000원".encode(), response.data)
+        self.assertIn("42,800원".encode(), response.data)
+        self.assertIn('pattern="010-[0-9]{4}-[0-9]{4}"'.encode(), response.data)
+        self.assertIn('minlength="5"'.encode(), response.data)
+        self.assertNotIn("data-cart-item-update".encode(), response.data)
+
+    def test_checkout_rejects_invalid_phone_and_short_address(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row()]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/order/checkout",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-123-456",
+                    "address": "서울",
+                    "memo": "",
+                },
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("휴대폰 번호를 010-0000-0000 형식으로 입력해 주세요.".encode(), response.data)
+        self.assertIn("배송 주소를 5자 이상 입력해 주세요.".encode(), response.data)
+
+    def test_checkout_dummy_payment_succeeds_without_creating_an_order(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row()]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/order/checkout",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                    "memo": "문 앞에 놓아 주세요.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 결제가 완료되었습니다.".encode(), response.data)
+        self.assertIn("실제 결제나 주문 저장은 진행되지 않았습니다.".encode(), response.data)
+
+    def test_dummy_payment_is_disabled_outside_debug_or_test_mode(self):
+        self.supabase.tables["carts"] = [self._checkout_cart_row()]
+        self.app.config.update(TESTING=False, DEBUG=False)
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            checkout_page = self.client.get("/order/checkout")
+            payment_response = self.client.post(
+                "/order/checkout",
+                data={
+                    "recipient_name": "홍길동",
+                    "phone_number": "010-1234-5678",
+                    "address": "서울시 강남구",
+                    "memo": "",
+                },
+            )
+
+        self.assertRegex(
+            checkout_page.get_data(as_text=True),
+            re.compile(r'<button[^>]*id="checkout-submit"[^>]*disabled'),
+        )
+        self.assertEqual(payment_response.status_code, 403)
+        self.assertIn("개발 및 테스트 환경에서만".encode(), payment_response.data)
 
     def test_add_to_cart_uses_authenticated_client_and_validates_stock(self):
         with self.client.session_transaction() as browser_session:
