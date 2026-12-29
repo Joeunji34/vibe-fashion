@@ -8,3 +8,9 @@ ORDER_STATUS_BADGES = {
     "refunded": ("환불완료", "warning"),
     "cancelled": ("주문취소", "secondary"),
 }
+
+REFUND_STATUS_BADGES = {
+    "requested": ("검토중", "refund-status-requested"),
+    "approved": ("승인됨", "text-bg-success"),
+    "rejected": ("반려됨", "text-bg-secondary"),
+}

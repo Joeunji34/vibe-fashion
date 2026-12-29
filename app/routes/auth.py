@@ -18,7 +18,7 @@ from supabase.lib.client_options import SyncClientOptions
 from supabase import create_client
 from supabase_auth.errors import AuthApiError, AuthError
 
-from app.order_status import ORDER_STATUS_BADGES
+from app.order_status import ORDER_STATUS_BADGES, REFUND_STATUS_BADGES
 
 
 auth = Blueprint("auth", __name__)
@@ -543,10 +543,44 @@ def mypage():
         )
         order["items"] = order_items_by_order.get(order["id"], [])
 
+    refunds_response = (
+        client.table("refunds")
+        .select(
+            "id, order_id, amount, status, created_at, "
+            "orders!refunds_order_id_fkey(order_number)"
+        )
+        .eq("profile_id", session["user_id"])
+        .order("created_at", desc=True)
+        .execute()
+    )
+    refunds = []
+    for refund in refunds_response.data or []:
+        created_at = refund.get("created_at")
+        refund_status = refund.get("status")
+        related_order = refund.get("orders") or {}
+        refund["created_at_display"] = (
+            created_at.replace("T", " ")[:16]
+            if isinstance(created_at, str)
+            else ""
+        )
+        refund["order_number"] = related_order.get(
+            "order_number",
+            "주문번호 확인 불가",
+        )
+        refund["amount_display"] = "{:,}원".format(refund.get("amount") or 0)
+        refund["status_label"], refund["status_badge_class"] = (
+            REFUND_STATUS_BADGES.get(
+                refund_status,
+                ("상태 확인 중", "text-bg-secondary"),
+            )
+        )
+        refunds.append(refund)
+
     return render_template(
         "auth/mypage.html",
         profile=profile,
         orders=orders,
+        refunds=refunds,
         alert=_query_alert(),
         has_password_auth=session.get("has_password_auth", False),
     )

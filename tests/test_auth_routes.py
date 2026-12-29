@@ -590,11 +590,17 @@ class AuthRoutesTestCase(unittest.TestCase):
         orders_query.eq.return_value = orders_query
         orders_query.order.return_value = orders_query
         orders_query.execute.return_value = SimpleNamespace(data=[])
+        refunds_query = unittest.mock.Mock()
+        refunds_query.select.return_value = refunds_query
+        refunds_query.eq.return_value = refunds_query
+        refunds_query.order.return_value = refunds_query
+        refunds_query.execute.return_value = SimpleNamespace(data=[])
         client = SimpleNamespace(
             table=unittest.mock.Mock(
                 side_effect=lambda table_name: {
                     "profiles": profile_query,
                     "orders": orders_query,
+                    "refunds": refunds_query,
                 }[table_name]
             )
         )
@@ -623,6 +629,12 @@ class AuthRoutesTestCase(unittest.TestCase):
         )
         orders_query.eq.assert_called_once_with("profile_id", "user-123")
         orders_query.order.assert_called_once_with("created_at", desc=True)
+        refunds_query.select.assert_called_once_with(
+            "id, order_id, amount, status, created_at, "
+            "orders!refunds_order_id_fkey(order_number)"
+        )
+        refunds_query.eq.assert_called_once_with("profile_id", "user-123")
+        refunds_query.order.assert_called_once_with("created_at", desc=True)
 
     def test_mypage_displays_orders_for_the_signed_in_user(self):
         profile_query = unittest.mock.Mock()
@@ -685,12 +697,45 @@ class AuthRoutesTestCase(unittest.TestCase):
                 },
             ]
         )
+        refunds_query = unittest.mock.Mock()
+        refunds_query.select.return_value = refunds_query
+        refunds_query.eq.return_value = refunds_query
+        refunds_query.order.return_value = refunds_query
+        refunds_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "refund-1",
+                    "order_id": "order-1",
+                    "amount": 19900,
+                    "status": "requested",
+                    "created_at": "2026-12-29T11:00:00+00:00",
+                    "orders": {"order_number": "VF-ORDER-1"},
+                },
+                {
+                    "id": "refund-2",
+                    "order_id": "order-3",
+                    "amount": 20000,
+                    "status": "approved",
+                    "created_at": "2026-12-28T11:00:00+00:00",
+                    "orders": {"order_number": "VF-ORDER-3"},
+                },
+                {
+                    "id": "refund-3",
+                    "order_id": "order-2",
+                    "amount": 12000,
+                    "status": "rejected",
+                    "created_at": "2026-12-27T11:00:00+00:00",
+                    "orders": {"order_number": "VF-ORDER-2"},
+                },
+            ]
+        )
         client = SimpleNamespace(
             table=unittest.mock.Mock(
                 side_effect=lambda table_name: {
                     "profiles": profile_query,
                     "orders": orders_query,
                     "order_items": order_items_query,
+                    "refunds": refunds_query,
                 }[table_name]
             )
         )
@@ -716,12 +761,21 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertEqual(response.data.count("환불 신청".encode()), 1)
         self.assertIn('data-refund-order-id="order-3"'.encode(), response.data)
         self.assertNotIn('data-refund-order-id="order-1"'.encode(), response.data)
+        self.assertIn("신청일 2026-12-29 11:00".encode(), response.data)
+        self.assertIn("검토중".encode(), response.data)
+        self.assertIn("승인됨".encode(), response.data)
+        self.assertIn("반려됨".encode(), response.data)
+        self.assertIn("refund-status-requested".encode(), response.data)
+        self.assertIn("text-bg-success".encode(), response.data)
+        self.assertIn("text-bg-secondary".encode(), response.data)
         orders_query.eq.assert_called_once_with("profile_id", "user-123")
         orders_query.order.assert_called_once_with("created_at", desc=True)
         order_items_query.in_.assert_called_once_with(
             "order_id",
             ["order-1", "order-2", "order-3"],
         )
+        refunds_query.eq.assert_called_once_with("profile_id", "user-123")
+        refunds_query.order.assert_called_once_with("created_at", desc=True)
 
     def test_mypage_hides_password_change_for_social_only_users(self):
         query = unittest.mock.Mock()
