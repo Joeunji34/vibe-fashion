@@ -86,7 +86,6 @@
                     </div>
                   </div>
                   <p class="small text-secondary mb-1" data-line-calculation>{{ item.unit_price_display }} × {{ item.quantity }}개</p>
-                  <p class="fw-semibold mb-0" data-line-total-display>{{ item.line_total_display }}</p>
                   <div class="alert alert-danger d-none mt-3 mb-0" data-cart-update-error role="alert"></div>
                 </div>
               </div>
@@ -256,8 +255,6 @@
                 String(result.quantity);
               targetItem.querySelector("[data-line-calculation]").textContent =
                 `${currencyFormatter.format(unitPrice)}원 × ${quantity}개`;
-              targetItem.querySelector("[data-line-total-display]").textContent =
-                `${currencyFormatter.format(newSubtotal)}원`;
               if (targetItem !== item) item.remove();
             } catch (error) {
               errorElement.textContent =
