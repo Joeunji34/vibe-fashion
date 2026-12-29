@@ -592,6 +592,7 @@ class AuthRoutesTestCase(unittest.TestCase):
             with self.client.session_transaction() as auth_session:
                 auth_session["user_id"] = "user-123"
                 auth_session["user_email"] = "shopper@example.com"
+                auth_session["has_password_auth"] = True
             response = self.client.get("/mypage")
 
         self.assertEqual(response.status_code, 200)
@@ -600,8 +601,149 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("010-1234-5678".encode(), response.data)
         self.assertIn("아직 주문 내역이 없습니다".encode(), response.data)
         self.assertIn("아직 환불 내역이 없습니다".encode(), response.data)
+        self.assertIn("비밀번호 변경".encode(), response.data)
+        self.assertIn('class="form-control" id="current_password"'.encode(), response.data)
         query.select.assert_called_once_with("name, email, phone")
         query.eq.assert_called_once_with("id", "user-123")
+
+    def test_mypage_hides_password_change_for_social_only_users(self):
+        query = unittest.mock.Mock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = SimpleNamespace(data=[])
+        client = SimpleNamespace(table=unittest.mock.Mock(return_value=query))
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+                auth_session["user_email"] = "shopper@example.com"
+            response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("비밀번호 변경".encode(), response.data)
+        self.assertNotIn(b'name="current_password"', response.data)
+
+    def test_change_password_verifies_current_password_then_updates(self):
+        verification = unittest.mock.Mock(return_value=self.auth_response())
+        verify_auth = SimpleNamespace(sign_in_with_password=verification)
+        update_user = unittest.mock.Mock()
+        set_session = unittest.mock.Mock()
+        user_client = SimpleNamespace(
+            auth=SimpleNamespace(
+                set_session=set_session,
+                update_user=update_user,
+            )
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(auth=verify_auth),
+        ), patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+                auth_session["user_email"] = "shopper@example.com"
+                auth_session["has_password_auth"] = True
+                auth_session["access_token"] = "server-access-token"
+                auth_session["refresh_token"] = "server-refresh-token"
+            response = self.client.post(
+                "/mypage/change-password",
+                data={
+                    "current_password": "current-pass123",
+                    "new_password": "new-password123",
+                    "password_confirm": "new-password123",
+                },
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?success=password_change_success",
+        )
+        verification.assert_called_once_with(
+            {
+                "email": "shopper@example.com",
+                "password": "current-pass123",
+            }
+        )
+        set_session.assert_called_once_with(
+            "server-access-token", "server-refresh-token"
+        )
+        update_user.assert_called_once_with({"password": "new-password123"})
+
+    def test_change_password_rejects_incorrect_current_password(self):
+        verification = unittest.mock.Mock(
+            side_effect=AuthApiError(
+                "Invalid login credentials", 400, "invalid_credentials"
+            )
+        )
+        update_user = unittest.mock.Mock()
+        user_client = SimpleNamespace(
+            auth=SimpleNamespace(update_user=update_user)
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(
+                auth=SimpleNamespace(sign_in_with_password=verification)
+            ),
+        ), patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+                auth_session["user_email"] = "shopper@example.com"
+                auth_session["has_password_auth"] = True
+            response = self.client.post(
+                "/mypage/change-password",
+                data={
+                    "current_password": "wrong-pass123",
+                    "new_password": "new-password123",
+                    "password_confirm": "new-password123",
+                },
+            )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?error=current_password_incorrect",
+        )
+        update_user.assert_not_called()
+
+    def test_change_password_rejects_reusing_current_password(self):
+        verification = unittest.mock.Mock(return_value=self.auth_response())
+        update_user = unittest.mock.Mock()
+        user_client = SimpleNamespace(
+            auth=SimpleNamespace(update_user=update_user)
+        )
+        with patch(
+            "app.routes.auth._supabase_client",
+            return_value=SimpleNamespace(
+                auth=SimpleNamespace(sign_in_with_password=verification)
+            ),
+        ), patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=user_client,
+        ):
+            with self.client.session_transaction() as auth_session:
+                auth_session["user_id"] = "user-123"
+                auth_session["user_email"] = "shopper@example.com"
+                auth_session["has_password_auth"] = True
+            response = self.client.post(
+                "/mypage/change-password",
+                data={
+                    "current_password": "current-pass123",
+                    "new_password": "current-pass123",
+                    "password_confirm": "current-pass123",
+                },
+            )
+
+        self.assertEqual(
+            response.headers["Location"], "/mypage?error=password_unchanged"
+        )
+        update_user.assert_not_called()
 
     def test_expired_access_token_refreshes_server_session(self):
         refreshed_session = SimpleNamespace(

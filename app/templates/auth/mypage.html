@@ -53,6 +53,25 @@
                       <input class="form-control" id="phone" name="phone" type="tel" value="{{ profile.get('phone', '') }}">
                     </div>
                   </form>
+                  {% if has_password_auth %}
+                    <hr class="my-4">
+                    <h3 class="h6 mb-3">비밀번호 변경</h3>
+                    <form action="{{ url_for('auth.change_password') }}" method="post">
+                      <div class="mb-3">
+                        <label class="form-label" for="current_password">현재 비밀번호</label>
+                        <input class="form-control" id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+                      </div>
+                      <div class="mb-3">
+                        <label class="form-label" for="new_password">새 비밀번호 (8자 이상)</label>
+                        <input class="form-control" id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" required>
+                      </div>
+                      <div class="mb-3">
+                        <label class="form-label" for="password_confirm">새 비밀번호 확인</label>
+                        <input class="form-control" id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required>
+                      </div>
+                      <button class="btn btn-primary" type="submit">비밀번호 변경</button>
+                    </form>
+                  {% endif %}
                 </section>
                 <section class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
                   <p class="mb-0">아직 주문 내역이 없습니다</p>

@@ -27,6 +27,7 @@ ERROR_MESSAGES = {
     "email_not_confirmed": "이메일 인증이 완료되지 않았습니다. 인증 메일을 확인해 주세요.",
     "invalid_credentials": "이메일 또는 비밀번호를 확인해 주세요.",
     "required_fields": "이메일과 비밀번호를 모두 입력해 주세요.",
+    "password_fields_required": "현재 비밀번호와 새 비밀번호를 모두 입력해 주세요.",
     "email_required": "이메일을 입력해 주세요.",
     "signup_failed": "회원가입을 완료하지 못했습니다. 입력 정보를 확인해 주세요.",
     "email_already_registered": "이미 가입된 이메일입니다. 로그인해 주세요.",
@@ -44,6 +45,10 @@ ERROR_MESSAGES = {
     "password_mismatch": "비밀번호와 비밀번호 확인이 일치하지 않습니다.",
     "password_too_short": "비밀번호는 8자 이상 입력해 주세요.",
     "password_reset_failed": "비밀번호를 변경하지 못했습니다. 재설정 링크를 다시 요청해 주세요.",
+    "password_change_failed": "비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "current_password_incorrect": "현재 비밀번호가 일치하지 않습니다.",
+    "password_unchanged": "새로운 비밀번호가 현재 비밀번호와 동일합니다.",
+    "password_change_unavailable": "이메일과 비밀번호로 가입한 계정만 비밀번호를 변경할 수 있습니다.",
     "service_unavailable": "인증 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
 }
 SUCCESS_MESSAGES = {
@@ -53,6 +58,7 @@ SUCCESS_MESSAGES = {
     "recovery_email_sent": "계정이 존재하는 경우 비밀번호 재설정 메일을 보냈습니다.",
     "recovery_verified": "새 비밀번호를 입력해 주세요.",
     "password_reset_success": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
+    "password_change_success": "비밀번호가 변경되었습니다.",
     "logout_success": "로그아웃되었습니다. 계속 이용하려면 다시 로그인해 주세요.",
 }
 
@@ -99,15 +105,27 @@ def _auth_url(endpoint: str, **query_params: str) -> str:
     return f"{SITE_URL}{url_for(endpoint, **query_params)}"
 
 
-def _store_auth_session(response: Any) -> bool:
+def _store_auth_session(
+    response: Any, has_password_auth: bool | None = None
+) -> bool:
     user = response.user
     auth_session = response.session
     if user is None or auth_session is None:
         return False
 
+    if has_password_auth is None:
+        app_metadata = getattr(user, "app_metadata", None) or {}
+        providers = (
+            app_metadata.get("providers", [])
+            if isinstance(app_metadata, dict)
+            else []
+        )
+        has_password_auth = "email" in providers
+
     session.clear()
     session["user_id"] = user.id
     session["user_email"] = user.email
+    session["has_password_auth"] = has_password_auth
     session["access_token"] = auth_session.access_token
     session["refresh_token"] = auth_session.refresh_token
     session["expires_at"] = auth_session.expires_at
@@ -236,7 +254,7 @@ def login():
         current_app.logger.exception("Supabase 로그인 설정을 확인할 수 없습니다.")
         return redirect(url_for("auth.login", error="service_unavailable"))
 
-    if not _store_auth_session(response):
+    if not _store_auth_session(response, has_password_auth=True):
         return redirect(url_for("auth.login", error="invalid_credentials"))
     return redirect(url_for("auth.mypage", success="login_success"))
 
@@ -331,7 +349,7 @@ def confirm():
         return redirect(
             url_for("auth.login", error="confirmation_session_missing")
         )
-    if not _store_auth_session(response):
+    if not _store_auth_session(response, has_password_auth=True):
         return redirect(url_for("auth.login", error="confirmation_failed"))
     return redirect(url_for("auth.mypage", success="email_confirmed"))
 
@@ -486,6 +504,69 @@ def mypage():
         "auth/mypage.html",
         profile=profile,
         alert=_query_alert(),
+        has_password_auth=session.get("has_password_auth", False),
+    )
+
+
+@auth.route("/mypage/change-password", methods=["POST"])
+@login_required
+def change_password():
+    if not session.get("has_password_auth"):
+        return redirect(
+            url_for("auth.mypage", error="password_change_unavailable")
+        )
+
+    current_password = request.form.get("current_password", "")
+    new_password = request.form.get("new_password", "")
+    password_confirm = request.form.get("password_confirm", "")
+    if not current_password or not new_password or not password_confirm:
+        return redirect(url_for("auth.mypage", error="password_fields_required"))
+    if new_password != password_confirm:
+        return redirect(url_for("auth.mypage", error="password_mismatch"))
+    if len(new_password) < 8:
+        return redirect(url_for("auth.mypage", error="password_too_short"))
+
+    try:
+        _supabase_client().auth.sign_in_with_password(
+            {
+                "email": session.get("user_email", ""),
+                "password": current_password,
+            }
+        )
+    except AuthApiError as error:
+        if _auth_error_code(error) == "invalid_credentials":
+            return redirect(
+                url_for("auth.mypage", error="current_password_incorrect")
+            )
+        return redirect(url_for("auth.mypage", error="password_change_failed"))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 비밀번호 검증 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.mypage", error="service_unavailable"))
+
+    if new_password == current_password:
+        return redirect(url_for("auth.mypage", error="password_unchanged"))
+
+    try:
+        client = get_authenticated_supabase_client()
+        if client is None:
+            return redirect(url_for("auth.login", error="session_expired"))
+        try:
+            client.auth.set_session(
+                session["access_token"],
+                session["refresh_token"],
+            )
+        except AuthError:
+            session.clear()
+            return redirect(url_for("auth.login", error="session_expired"))
+        client.auth.update_user({"password": new_password})
+    except AuthApiError:
+        return redirect(url_for("auth.mypage", error="password_change_failed"))
+    except RuntimeError:
+        current_app.logger.exception("Supabase 비밀번호 변경 설정을 확인할 수 없습니다.")
+        return redirect(url_for("auth.mypage", error="service_unavailable"))
+
+    return redirect(
+        url_for("auth.mypage", success="password_change_success")
     )
 
 
