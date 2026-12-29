@@ -77,17 +77,45 @@
                 </div>
                 <div class="mb-3">
                   <label class="form-label" for="shipping-address">배송 주소</label>
-                  <textarea
-                    class="form-control{% if errors.get('address') %} is-invalid{% endif %}"
+                  <div class="input-group">
+                    <input
+                      class="form-control"
+                      id="postcode"
+                      name="postcode"
+                      type="text"
+                      inputmode="numeric"
+                      placeholder="우편번호"
+                      value="{{ form_values.postcode }}"
+                      readonly
+                    >
+                    <button class="btn btn-outline-dark" id="address-search" type="button">주소 검색</button>
+                  </div>
+                  <input
+                    class="form-control mt-2{% if errors.get('address') %} is-invalid{% endif %}"
                     id="shipping-address"
                     name="address"
-                    rows="3"
+                    type="text"
                     minlength="5"
+                    placeholder="주소 검색을 눌러 주세요"
+                    value="{{ form_values.address }}"
+                    autocomplete="street-address"
                     required
-                  >{{ form_values.address }}</textarea>
+                    readonly
+                  >
+                  <input
+                    class="form-control mt-2"
+                    id="shipping-address-detail"
+                    name="address_detail"
+                    type="text"
+                    maxlength="200"
+                    placeholder="상세 주소 (동·호수 등)"
+                    value="{{ form_values.address_detail }}"
+                    autocomplete="address-line2"
+                  >
                   {% if errors.get("address") %}
                   <div class="invalid-feedback">{{ errors["address"] }}</div>
                   {% endif %}
+                  <div class="alert alert-danger mt-2 d-none" id="address-search-error" role="alert"></div>
                 </div>
                 <div class="mb-4">
                   <label class="form-label" for="delivery-memo">배송 메모 <span class="text-secondary">(선택)</span></label>
@@ -157,7 +185,43 @@
         <p class="mb-0">나만의 무드를 입다. © VIBE-FASHION</p>
       </div>
     </footer>
+    <script src="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
     <script>
+      const addressSearchButton = document.getElementById("address-search");
+      const postcodeInput = document.getElementById("postcode");
+      const shippingAddressInput = document.getElementById("shipping-address");
+      const shippingAddressDetailInput = document.getElementById("shipping-address-detail");
+      const addressSearchError = document.getElementById("address-search-error");
+
+      if (addressSearchButton) {
+        addressSearchButton.addEventListener("click", () => {
+          if (!window.daum || !window.daum.Postcode) {
+            addressSearchError.textContent = "주소 검색 서비스를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
+            addressSearchError.classList.remove("d-none");
+            return;
+          }
+
+          new window.daum.Postcode({
+            oncomplete: (data) => {
+              const selectedAddress = data.userSelectedType === "R"
+                ? data.roadAddress
+                : data.jibunAddress;
+              const buildingName = data.userSelectedType === "R"
+                && data.apartment === "Y"
+                && data.buildingName
+                ? ` (${data.buildingName})`
+                : "";
+
+              postcodeInput.value = data.zonecode || "";
+              shippingAddressInput.value = `${selectedAddress}${buildingName}`;
+              shippingAddressDetailInput.value = "";
+              shippingAddressDetailInput.focus();
+              addressSearchError.classList.add("d-none");
+            }
+          }).open();
+        });
+      }
+
       const checkoutForm = document.getElementById("checkout-form");
       if (checkoutForm) {
         checkoutForm.addEventListener("submit", () => {

@@ -324,7 +324,9 @@ def order_checkout():
         form_values={
             "recipient_name": "",
             "phone_number": "",
+            "postcode": "",
             "address": "",
+            "address_detail": "",
             "memo": "",
         },
         errors={},
@@ -371,9 +373,19 @@ def create_order():
     form_values = {
         "recipient_name": read_text("recipient_name"),
         "phone_number": read_text("phone_number", "recipient_phone"),
+        "postcode": read_text("postcode"),
         "address": read_text("address", "shipping_address"),
+        "address_detail": read_text("address_detail"),
         "memo": read_text("memo"),
     }
+    shipping_address_parts = [
+        f"({form_values['postcode']})" if form_values["postcode"] else "",
+        form_values["address"],
+        form_values["address_detail"],
+    ]
+    shipping_address = " ".join(
+        part for part in shipping_address_parts if part
+    )
     errors = {}
     if not form_values["recipient_name"]:
         errors["recipient_name"] = "수령인 이름을 입력해 주세요."
@@ -447,7 +459,7 @@ def create_order():
                 {
                     "profile_id": session["user_id"],
                     "order_number": order_number,
-                    "shipping_address": form_values["address"],
+                    "shipping_address": shipping_address,
                     "recipient_name": form_values["recipient_name"],
                     "recipient_phone": form_values["phone_number"],
                 }

@@ -496,6 +496,8 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn("42,800원".encode(), response.data)
         self.assertIn('pattern="010-[0-9]{4}-[0-9]{4}"'.encode(), response.data)
         self.assertIn('minlength="5"'.encode(), response.data)
+        self.assertIn('id="address-search"'.encode(), response.data)
+        self.assertIn("postcode.v2.js".encode(), response.data)
         self.assertNotIn("data-cart-item-update".encode(), response.data)
 
     def test_checkout_rejects_invalid_phone_and_short_address(self):
@@ -554,7 +556,9 @@ class ProductRoutesTestCase(unittest.TestCase):
                 data={
                     "recipient_name": "홍길동",
                     "phone_number": "010-1234-5678",
+                    "postcode": "06236",
                     "address": "서울시 강남구",
+                    "address_detail": "테헤란로 123 10층",
                     "memo": "문 앞에 놓아 주세요.",
                 },
             )
@@ -573,7 +577,10 @@ class ProductRoutesTestCase(unittest.TestCase):
             },
         )
         self.assertEqual(order_payload["profile_id"], "user-123")
-        self.assertEqual(order_payload["shipping_address"], "서울시 강남구")
+        self.assertEqual(
+            order_payload["shipping_address"],
+            "(06236) 서울시 강남구 테헤란로 123 10층",
+        )
         self.assertEqual(order_payload["recipient_name"], "홍길동")
         self.assertEqual(order_payload["recipient_phone"], "010-1234-5678")
         self.assertRegex(order_payload["order_number"], r"^VF-[0-9A-F]{32}$")
