@@ -12,6 +12,7 @@ class FakeSupabaseQuery:
         self.client = client
         self.table_name = table_name
         self.filters = {}
+        self.not_equal_filters = {}
         self.inserted_data = None
         self.upserted_data = None
         self.upsert_options = None
@@ -23,6 +24,10 @@ class FakeSupabaseQuery:
 
     def eq(self, column, value):
         self.filters[column] = value
+        return self
+
+    def neq(self, column, value):
+        self.not_equal_filters[column] = value
         return self
 
     def order(self, *_args, **_kwargs):
@@ -58,6 +63,10 @@ class FakeSupabaseQuery:
             row
             for row in rows
             if all(row.get(column) == value for column, value in self.filters.items())
+            and all(
+                row.get(column) != value
+                for column, value in self.not_equal_filters.items()
+            )
         ]
         if self.table_name == "carts" and self.updated_data is not None:
             for row in filtered_rows:
@@ -249,7 +258,9 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn('type="number"'.encode(), response.data)
         self.assertIn('min="1"'.encode(), response.data)
         self.assertIn('value="2"'.encode(), response.data)
-        self.assertIn("수량 변경".encode(), response.data)
+        self.assertIn('data-cart-color'.encode(), response.data)
+        self.assertIn('data-cart-size'.encode(), response.data)
+        self.assertIn("변경 저장".encode(), response.data)
         self.assertIn(
             "이 상품을 장바구니에서 삭제하시겠습니까?".encode(), response.data
         )
@@ -440,7 +451,19 @@ class ProductRoutesTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {"success": True, "subtotal": 0})
+        self.assertEqual(
+            response.get_json(),
+            {
+                "success": True,
+                "cart_id": "cart-item-1",
+                "replaced_cart_id": None,
+                "option_id": "option-red-m",
+                "color": "레드",
+                "size": "M",
+                "quantity": 2,
+                "subtotal": 0,
+            },
+        )
         self.assertEqual(cart_item["quantity"], 2)
 
     def test_cart_quantity_update_cannot_access_another_users_item(self):
@@ -528,6 +551,95 @@ class ProductRoutesTestCase(unittest.TestCase):
             {"success": False, "message": "재고가 부족합니다(현재 3개)"},
         )
         self.assertEqual(cart_item["quantity"], 1)
+
+    def test_cart_option_update_changes_variant_and_quantity(self):
+        cart_item = {
+            "id": "cart-item-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 3,
+        }
+        self.supabase.tables["carts"] = [cart_item]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/cart-item-1",
+                json={"option_id": "option-blue-m", "quantity": 1},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {
+                "success": True,
+                "cart_id": "cart-item-1",
+                "replaced_cart_id": None,
+                "option_id": "option-blue-m",
+                "color": "블루",
+                "size": "M",
+                "quantity": 1,
+                "subtotal": 0,
+            },
+        )
+        self.assertEqual(cart_item["option_id"], "option-blue-m")
+        self.assertEqual(cart_item["quantity"], 1)
+
+    def test_cart_option_update_replaces_existing_target_option(self):
+        source_item = {
+            "id": "source-item",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 3,
+        }
+        target_item = {
+            "id": "target-item",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-blue-m",
+            "quantity": 2,
+        }
+        self.supabase.tables["carts"] = [source_item, target_item]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=self.supabase,
+        ):
+            response = self.client.patch(
+                "/cart/source-item",
+                json={"option_id": "option-blue-m", "quantity": 1},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {
+                "success": True,
+                "cart_id": "target-item",
+                "replaced_cart_id": "source-item",
+                "option_id": "option-blue-m",
+                "color": "블루",
+                "size": "M",
+                "quantity": 1,
+                "subtotal": 0,
+            },
+        )
+        self.assertEqual(self.supabase.tables["carts"], [target_item])
+        self.assertEqual(target_item["quantity"], 1)
 
     def test_cart_delete_removes_only_the_signed_in_users_item(self):
         self.supabase.tables["carts"] = [

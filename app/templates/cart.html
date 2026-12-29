@@ -24,7 +24,7 @@
       {% if items %}
       <div class="row g-3" id="cart-items">
         {% for item in items %}
-        <div class="col-12" data-cart-item data-line-total="{{ item.line_total }}" data-unit-price="{{ item.unit_price }}">
+        <div class="col-12" data-cart-item data-cart-item-id="{{ item.id }}" data-option-id="{{ item.option_id }}" data-line-total="{{ item.line_total }}" data-unit-price="{{ item.unit_price }}">
           <article class="card border-0 shadow-sm">
             <div class="row g-0 align-items-center">
               <div class="col-4 col-sm-3 col-md-2">
@@ -33,7 +33,30 @@
               <div class="col-8 col-sm-9 col-md-10">
                 <div class="card-body">
                   <h2 class="h5">{{ item.product_name }}</h2>
-                  <p class="text-secondary mb-2">{{ item.color }} / {{ item.size }}</p>
+                  <p class="text-secondary mb-2" data-option-label>{{ item.color }} / {{ item.size }}</p>
+                  <div class="row g-2 mb-3">
+                    <div class="col-auto">
+                      <label class="form-label small mb-1" for="cart-color-{{ item.id }}">색상</label>
+                      <select class="form-select form-select-sm" id="cart-color-{{ item.id }}" data-cart-color>
+                        {% for color in item.colors %}
+                        <option value="{{ color }}" {% if color == item.color %}selected{% endif %}>{{ color }}</option>
+                        {% endfor %}
+                      </select>
+                    </div>
+                    <div class="col-auto">
+                      <label class="form-label small mb-1" for="cart-size-{{ item.id }}">사이즈</label>
+                      <select class="form-select form-select-sm" id="cart-size-{{ item.id }}" data-cart-size>
+                        {% for available_option in item.available_options %}
+                        <option
+                          value="{{ available_option.id }}"
+                          data-color="{{ available_option.color }}"
+                          {% if available_option.id == item.option_id %}selected{% endif %}
+                          {% if available_option.color != item.color %}hidden disabled{% endif %}
+                        >{{ available_option.size }}</option>
+                        {% endfor %}
+                      </select>
+                    </div>
+                  </div>
                   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
                     <label class="form-label mb-0" for="cart-quantity-{{ item.id }}">수량</label>
                     <input
@@ -48,9 +71,9 @@
                     <button
                       class="btn btn-outline-dark btn-sm"
                       type="button"
-                      data-cart-quantity-update
+                      data-cart-item-update
                       data-update-url="{{ url_for('main.update_cart_item', cart_id=item.id) }}"
-                    >수량 변경</button>
+                    >변경 저장</button>
                   </div>
                   <p class="small text-secondary mb-1" data-line-calculation>{{ item.unit_price_display }} × {{ item.quantity }}개</p>
                   <p class="fw-semibold mb-0" data-line-total-display>{{ item.line_total_display }}</p>
@@ -122,10 +145,32 @@
         let selectedDeleteUrl = null;
         const currencyFormatter = new Intl.NumberFormat("ko-KR");
 
-        document.querySelectorAll("[data-cart-quantity-update]").forEach((button) => {
+        const configureSizeOptions = (item) => {
+          const colorSelect = item.querySelector("[data-cart-color]");
+          const sizeSelect = item.querySelector("[data-cart-size]");
+          const availableOptions = Array.from(sizeSelect.options).filter((option) => {
+            const available = option.dataset.color === colorSelect.value;
+            option.hidden = !available;
+            option.disabled = !available;
+            return available;
+          });
+          if (!availableOptions.some((option) => option.value === sizeSelect.value)) {
+            sizeSelect.value = availableOptions[0]?.value || "";
+          }
+        };
+
+        document.querySelectorAll("[data-cart-color]").forEach((select) => {
+          const item = select.closest("[data-cart-item]");
+          select.addEventListener("change", () => configureSizeOptions(item));
+          configureSizeOptions(item);
+        });
+
+        document.querySelectorAll("[data-cart-item-update]").forEach((button) => {
           button.addEventListener("click", async () => {
             const item = button.closest("[data-cart-item]");
             const quantityInput = item.querySelector("[data-cart-quantity]");
+            const colorSelect = item.querySelector("[data-cart-color]");
+            const sizeSelect = item.querySelector("[data-cart-size]");
             const errorElement = item.querySelector("[data-cart-update-error]");
             const quantity = quantityInput.valueAsNumber;
             errorElement.textContent = "";
@@ -146,7 +191,10 @@
                   Accept: "application/json",
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ quantity }),
+                body: JSON.stringify({
+                  option_id: sizeSelect.value,
+                  quantity,
+                }),
               });
               const contentType = response.headers.get("content-type") || "";
               const result = contentType.includes("application/json")
@@ -157,7 +205,8 @@
                 !response.ok ||
                 !result ||
                 result.success !== true ||
-                !Number.isFinite(result.subtotal)
+                !Number.isFinite(result.subtotal) ||
+                !result.cart_id
               ) {
                 errorElement.textContent =
                   (result && result.message) ||
@@ -166,21 +215,48 @@
                 return;
               }
 
+              const targetItem = result.replaced_cart_id
+                ? Array.from(document.querySelectorAll("[data-cart-item]")).find(
+                    (cartItem) =>
+                      cartItem.dataset.cartItemId === result.cart_id,
+                  )
+                : item;
+              if (!targetItem) {
+                errorElement.textContent =
+                  "옵션은 변경됐지만 화면을 갱신하지 못했습니다. 장바구니를 새로고침해 주세요.";
+                errorElement.classList.remove("d-none");
+                return;
+              }
+
               const summary = document.getElementById("cart-summary");
-              const oldSubtotal = Number(item.dataset.lineTotal);
+              const oldSubtotal =
+                Number(item.dataset.lineTotal) +
+                (targetItem === item ? 0 : Number(targetItem.dataset.lineTotal));
               const newSubtotal = result.subtotal;
               const total =
                 Number(summary.dataset.totalPrice) - oldSubtotal + newSubtotal;
-              const unitPrice = Number(item.dataset.unitPrice);
+              const unitPrice = Number(targetItem.dataset.unitPrice);
               summary.dataset.totalPrice = String(total);
               summary.querySelector(".h5").textContent =
                 `${currencyFormatter.format(total)}원`;
-              item.dataset.lineTotal = String(newSubtotal);
-              item.querySelector("[data-line-calculation]").textContent =
+              targetItem.dataset.cartItemId = result.cart_id;
+              targetItem.dataset.optionId = result.option_id;
+              targetItem.dataset.lineTotal = String(newSubtotal);
+              const targetColorSelect =
+                targetItem.querySelector("[data-cart-color]");
+              targetColorSelect.value = result.color;
+              configureSizeOptions(targetItem);
+              targetItem.querySelector("[data-cart-size]").value =
+                result.option_id;
+              targetItem.querySelector("[data-option-label]").textContent =
+                `${result.color} / ${result.size}`;
+              targetItem.querySelector("[data-cart-quantity]").value =
+                String(result.quantity);
+              targetItem.querySelector("[data-line-calculation]").textContent =
                 `${currencyFormatter.format(unitPrice)}원 × ${quantity}개`;
-              item.querySelector("[data-line-total-display]").textContent =
+              targetItem.querySelector("[data-line-total-display]").textContent =
                 `${currencyFormatter.format(newSubtotal)}원`;
-              quantityInput.value = String(quantity);
+              if (targetItem !== item) item.remove();
             } catch (error) {
               errorElement.textContent =
                 "수량 변경 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
