@@ -4,3 +4,4 @@ cachelib
 python-dotenv
 supabase
 gunicorn
+requests

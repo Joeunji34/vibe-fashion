@@ -652,7 +652,7 @@ class AuthRoutesTestCase(unittest.TestCase):
                     "id": "order-1",
                     "order_number": "VF-ORDER-1",
                     "status": "paid",
-                    "total_amount": 34800,
+                    "total_amount": 42800,
                     "shipping_fee": 3000,
                     "created_at": "2026-12-29T10:30:00+00:00",
                 },
@@ -754,7 +754,9 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("결제완료".encode(), response.data)
         self.assertIn("결제대기".encode(), response.data)
         self.assertIn("배송완료".encode(), response.data)
-        self.assertIn("37,800원".encode(), response.data)
+        self.assertIn("42,800원".encode(), response.data)
+        self.assertIn("23,000원".encode(), response.data)
+        self.assertIn("금액 확인 필요".encode(), response.data)
         self.assertIn("베이직 크롭 티셔츠".encode(), response.data)
         self.assertIn("블랙 / S · 2개".encode(), response.data)
         self.assertIn("19,900원 × 2개".encode(), response.data)

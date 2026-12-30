@@ -25,6 +25,7 @@ from app.order_status import (
     REFUND_CATEGORIES,
     REFUND_STATUS_BADGES,
 )
+from app.order_amounts import order_amounts
 from app.supabase_clients import get_trusted_supabase_client
 
 
@@ -552,10 +553,13 @@ def mypage():
             order_status,
             ("상태 확인 중", "secondary"),
         )
-        order["total_display"] = "{:,}원".format(
-            (order.get("total_amount") or 0) + (order.get("shipping_fee") or 0)
-        )
         order["items"] = order_items_by_order.get(order["id"], [])
+        amounts = order_amounts(order, order["items"])
+        if amounts is None:
+            current_app.logger.warning("주문 금액 표시 확인 필요: order=%s", order["id"])
+        order["total_display"] = (
+            "{:,}원".format(amounts[2]) if amounts else "금액 확인 필요"
+        )
 
     refunds_response = (
         client.table("refunds")

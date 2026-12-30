@@ -1,10 +1,10 @@
 import os
 import re
 import uuid
-from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 
 import httpx
+import requests
 from flask import (
     Blueprint,
     current_app,
@@ -19,6 +19,7 @@ from postgrest.exceptions import APIError
 from supabase import create_client
 
 from app.order_status import ORDER_STATUS_BADGES
+from app.order_amounts import order_amounts, won_amount
 from app.routes.auth import get_authenticated_supabase_client, login_required
 from app.supabase_clients import get_trusted_supabase_client as _trusted_supabase_client
 
@@ -33,25 +34,14 @@ def _public_supabase_client():
     return create_client(supabase_url, supabase_key)
 
 
-def _dummy_payment_enabled():
-    return (
-        not any(_toss_payment_keys())
-        and (
-            current_app.testing
-            or current_app.debug
-            or os.getenv("DUMMY_PAYMENT_ENABLED", "").lower() == "true"
-        )
-    )
-
-
 def _toss_payment_keys():
-    client_key = os.getenv("TOSS_CLIENT_KEY")
-    secret_key = os.getenv("TOSS_SECRET_KEY")
+    client_key = os.getenv("TOSSPAYMENTS_CLIENT_KEY")
+    secret_key = os.getenv("TOSSPAYMENTS_SECRET_KEY")
     if client_key or secret_key:
         return client_key, secret_key
     return (
-        os.getenv("TOSSPAYMENTS_CLIENT_KEY"),
-        os.getenv("TOSSPAYMENTS_SECRET_KEY"),
+        os.getenv("TOSS_CLIENT_KEY"),
+        os.getenv("TOSS_SECRET_KEY"),
     )
 
 
@@ -66,6 +56,12 @@ def _toss_payment_enabled():
 
 
 def _render_payment_page(order, items, payment_error=None, status=200):
+    amount = int(won_amount(order["total_amount"]))
+    if amount <= 0:
+        return render_template(
+            "product_error.html",
+            message="무료 주문은 지원하지 않습니다." if amount == 0 else "결제 금액을 확인할 수 없습니다.",
+        ), 409
     item_names = [item["product_name"] for item in items]
     order_name = ", ".join(item_names[:2])
     if len(item_names) > 2:
@@ -94,7 +90,7 @@ def _render_payment_page(order, items, payment_error=None, status=200):
             order=order,
             items=items,
             order_name=order_name,
-            amount=order["total_amount"] + order["shipping_fee"],
+            amount=amount,
             client_key=_toss_payment_keys()[0],
             customer_key=uuid.uuid4().hex,
             success_url=f"{site_url}{url_for('main.toss_payment_success')}",
@@ -109,22 +105,24 @@ def _render_payment_page(order, items, payment_error=None, status=200):
 
 
 def _approve_toss_payment(payment_key, order_id, amount, secret_key):
-    auth = httpx.BasicAuth(secret_key, "")
-    response = httpx.post(
+    auth = (secret_key, "")
+    response = requests.post(
         "https://api.tosspayments.com/v1/payments/confirm",
         auth=auth,
+        headers={"Idempotency-Key": f"confirm-{order_id}"},
         json={"paymentKey": payment_key, "orderId": order_id, "amount": amount},
         timeout=10,
     )
     try:
         payment = response.json()
     except ValueError:
-        payment = {}
+        response.raise_for_status()
+        raise ValueError("토스 결제 승인 응답이 올바르지 않습니다.") from None
     if not isinstance(payment, dict):
-        payment = {}
+        raise ValueError("토스 결제 승인 응답이 올바르지 않습니다.")
 
     if payment.get("code") == "ALREADY_PROCESSED_PAYMENT":
-        payment_response = httpx.get(
+        payment_response = requests.get(
             "https://api.tosspayments.com/v1/payments/"
             + quote(payment_key, safe=""),
             auth=auth,
@@ -134,9 +132,9 @@ def _approve_toss_payment(payment_key, order_id, amount, secret_key):
         try:
             payment = payment_response.json()
         except ValueError:
-            payment = {}
+            raise ValueError("토스 결제 조회 응답이 올바르지 않습니다.") from None
         if not isinstance(payment, dict):
-            payment = {}
+            raise ValueError("토스 결제 조회 응답이 올바르지 않습니다.")
     else:
         response.raise_for_status()
     return payment
@@ -421,7 +419,6 @@ def order_checkout():
     if any(item["stock"] == 0 for item in checkout_data["items"]):
         return redirect(url_for("main.cart"))
 
-    dummy_payment_enabled = _dummy_payment_enabled()
     return render_template(
         "checkout.html",
         **checkout_data,
@@ -436,7 +433,6 @@ def order_checkout():
         errors={},
         order_created=False,
         order_number=None,
-        dummy_payment_enabled=dummy_payment_enabled,
         toss_payment_enabled=_toss_payment_enabled(),
     )
 
@@ -522,13 +518,11 @@ def create_order():
             errors=errors,
             order_created=False,
             order_number=None,
-            dummy_payment_enabled=_dummy_payment_enabled(),
             toss_payment_enabled=_toss_payment_enabled(),
         ), validation_status
 
-    dummy_payment_enabled = _dummy_payment_enabled()
     toss_payment_enabled = _toss_payment_enabled()
-    if not dummy_payment_enabled and not toss_payment_enabled:
+    if not toss_payment_enabled:
         message = "토스페이먼츠 API 개별 테스트 연동 키를 서버 환경 변수에 설정해 주세요."
         if request.is_json:
             return jsonify(success=False, message=message), 403
@@ -540,7 +534,6 @@ def create_order():
             errors=errors,
             order_created=False,
             order_number=None,
-            dummy_payment_enabled=False,
             toss_payment_enabled=False,
         ), 403
 
@@ -555,7 +548,6 @@ def create_order():
                 errors={"payment": message},
                 order_created=False,
                 order_number=None,
-                dummy_payment_enabled=dummy_payment_enabled,
                 toss_payment_enabled=toss_payment_enabled,
             ),
             status,
@@ -569,6 +561,7 @@ def create_order():
                 {
                     "profile_id": session["user_id"],
                     "order_number": order_number,
+                    "status": "pending",
                     "shipping_address": shipping_address,
                     "recipient_name": form_values["recipient_name"],
                     "recipient_phone": form_values["phone_number"],
@@ -672,7 +665,7 @@ def create_order():
 
             product = product_response.data[0]
             option = option_response.data[0]
-            if toss_payment_enabled and order_item["price"] != _unit_price(product, option):
+            if order_item["price"] != _unit_price(product, option):
                 return order_failure(
                     "상품 가격이 변경되었습니다. 장바구니에서 다시 주문해 주세요.",
                     409,
@@ -692,53 +685,15 @@ def create_order():
                 )
 
         shipping_fee = 3000 if subtotal < 50000 else 0
-        if not dummy_payment_enabled:
-            amount_response = (
-                trusted_client.table("orders")
-                .update(
-                    {
-                        "total_amount": subtotal,
-                        "shipping_fee": shipping_fee,
-                    }
-                )
-                .eq("id", order_id)
-                .eq("profile_id", session["user_id"])
-                .eq("status", "pending")
-                .select("id")
-                .execute()
-            )
-            if len(amount_response.data or []) != 1:
-                return order_failure("주문 금액을 저장하지 못했습니다.", 409)
-            return redirect(
-                url_for("main.toss_payment_checkout", order_id=order_id)
-            )
-
-        for option_id, stock_requirement in stock_requirements.items():
-            stock_response = (
-                trusted_client.table("product_options")
-                .update(
-                    {
-                        "stock": stock_requirement["stock"]
-                        - stock_requirement["quantity"]
-                    }
-                )
-                .eq("id", option_id)
-                .eq("stock", stock_requirement["stock"])
-                .gte("stock", stock_requirement["quantity"])
-                .select("id")
-                .execute()
-            )
-            if len(stock_response.data or []) != 1:
-                return order_failure(
-                    "재고가 변경되어 주문을 완료하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
-                    409,
-                )
-
+        try:
+            calculated_total = int(won_amount(subtotal + shipping_fee))
+        except ValueError:
+            return order_failure("주문 금액을 확인할 수 없습니다.", 409)
         amount_response = (
             trusted_client.table("orders")
             .update(
                 {
-                    "total_amount": subtotal,
+                    "total_amount": calculated_total,
                     "shipping_fee": shipping_fee,
                 }
             )
@@ -749,45 +704,7 @@ def create_order():
             .execute()
         )
         if len(amount_response.data or []) != 1:
-            return order_failure(
-                "주문 금액을 저장하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
-                409,
-            )
-
-        for item in checkout_data["items"]:
-            cart_delete_response = (
-                trusted_client.table("carts")
-                .delete()
-                .eq("id", item["cart_id"])
-                .eq("profile_id", session["user_id"])
-                .select("id")
-                .execute()
-            )
-            if len(cart_delete_response.data or []) != 1:
-                return order_failure(
-                    "장바구니 정리에 실패했습니다. 일부 변경은 자동 취소되지 않습니다.",
-                    409,
-                )
-
-        paid_response = (
-            trusted_client.table("orders")
-            .update(
-                {
-                    "status": "paid",
-                    "paid_at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-            .eq("id", order_id)
-            .eq("profile_id", session["user_id"])
-            .eq("status", "pending")
-            .select("id")
-            .execute()
-        )
-        if len(paid_response.data or []) != 1:
-            return order_failure(
-                "결제 완료 상태를 저장하지 못했습니다. 일부 변경은 자동 취소되지 않습니다.",
-                409,
-            )
+            return order_failure("주문 금액을 저장하지 못했습니다.", 409)
     except (APIError, httpx.HTTPError, RuntimeError):
         current_app.logger.exception("주문 최종 처리 실패")
         return order_failure(
@@ -795,105 +712,11 @@ def create_order():
             502,
         )
 
-    return redirect(url_for("main.order_complete", order_id=order_id))
-
-
-def _complete_toss_order(client, trusted_client, order, profile_id, payment_key):
-    order_id = order["id"]
-    response = (
-        client.table("order_items")
-        .select("product_id, option_id, quantity, price")
-        .eq("order_id", order_id)
-        .execute()
-    )
-    items = response.data or []
-    if not items:
-        current_app.logger.error("결제 후 주문 상품이 없습니다: order=%s", order_id)
-        return False
-
-    requirements = {}
-    subtotal = 0
-    for item in items:
-        quantity = item["quantity"]
-        if (
-            isinstance(quantity, bool)
-            or not isinstance(quantity, int)
-            or quantity < 1
-            or not item["option_id"]
-            or not item["product_id"]
-        ):
-            current_app.logger.error("결제 후 주문 상품이 올바르지 않습니다: order=%s", order_id)
-            return False
-        requirement = requirements.setdefault(
-            item["option_id"],
-            {"product_id": item["product_id"], "quantity": 0},
-        )
-        if requirement["product_id"] != item["product_id"]:
-            current_app.logger.error("결제 후 주문 옵션이 올바르지 않습니다: order=%s", order_id)
-            return False
-        requirement["quantity"] += quantity
-        subtotal += item["price"] * quantity
-
-    if subtotal != order["total_amount"]:
-        current_app.logger.error("결제 후 주문 상품 금액이 일치하지 않습니다: order=%s", order_id)
-        return False
-
-    for option_id, requirement in requirements.items():
-        response = (
-            client.table("product_options")
-            .select("id, product_id, stock")
-            .eq("id", option_id)
-            .eq("product_id", requirement["product_id"])
-            .limit(1)
-            .execute()
-        )
-        if not response.data or response.data[0]["stock"] < requirement["quantity"]:
-            current_app.logger.error("결제 후 재고가 부족합니다: order=%s", order_id)
-            return False
-        requirement["stock"] = response.data[0]["stock"]
-
-    for option_id, requirement in requirements.items():
-        response = (
-            trusted_client.table("product_options")
-            .update({"stock": requirement["stock"] - requirement["quantity"]})
-            .eq("id", option_id)
-            .eq("product_id", requirement["product_id"])
-            .eq("stock", requirement["stock"])
-            .gte("stock", requirement["quantity"])
-            .select("id")
-            .execute()
-        )
-        if len(response.data or []) != 1:
-            current_app.logger.error("결제 후 재고 변경에 실패했습니다: order=%s", order_id)
-            return False
-
-    for option_id, requirement in requirements.items():
-        (
-            client.table("carts")
-            .delete()
-            .eq("profile_id", profile_id)
-            .eq("product_id", requirement["product_id"])
-            .eq("option_id", option_id)
-            .eq("quantity", requirement["quantity"])
-            .execute()
-        )
-
-    response = (
-        trusted_client.table("orders")
-        .update({"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat()})
-        .eq("id", order_id)
-        .eq("profile_id", profile_id)
-        .eq("status", "pending")
-        .eq("payment_key", payment_key)
-        .eq("total_amount", order["total_amount"])
-        .eq("shipping_fee", order["shipping_fee"])
-        .select("id")
-        .execute()
-    )
-    return len(response.data or []) == 1
+    return redirect(url_for("main.toss_payment_checkout", order_id=order_id))
 
 
 @main.route("/order/payment/<order_id>")
+@main.route("/payment/checkout/<order_id>")
 @login_required
 def toss_payment_checkout(order_id):
     if not _toss_payment_enabled():
@@ -931,7 +754,7 @@ def toss_payment_checkout(order_id):
         ), 409
     items_response = (
         client.table("order_items")
-        .select("product_name, quantity")
+        .select("product_name, quantity, price")
         .eq("order_id", order_id)
         .execute()
     )
@@ -940,6 +763,12 @@ def toss_payment_checkout(order_id):
         return render_template(
             "product_error.html",
             message="주문 상품을 확인할 수 없어 결제를 진행할 수 없습니다.",
+        ), 409
+    amounts = order_amounts(order, items)
+    if amounts is None or amounts[2] != won_amount(order["total_amount"]):
+        return render_template(
+            "product_error.html",
+            message="주문 금액을 확인할 수 없습니다. 장바구니에서 새로 주문해 주세요.",
         ), 409
     return _render_payment_page(order, items)
 
@@ -997,20 +826,28 @@ def toss_payment_fail():
 
     items_response = (
         client.table("order_items")
-        .select("product_name, quantity")
+        .select("product_name, quantity, price")
         .eq("order_id", order["id"])
         .execute()
     )
+    items = items_response.data or []
+    amounts = order_amounts(order, items)
+    if amounts is None or amounts[2] != won_amount(order["total_amount"]):
+        return render_template(
+            "product_error.html",
+            message="주문 금액을 확인할 수 없습니다. 장바구니에서 새로 주문해 주세요.",
+        ), 409
     error_code = request.args.get("code", "")
     payment_error = (
         "결제를 취소했습니다. 주문 내용을 확인한 뒤 다시 시도해 주세요."
         if error_code == "PAY_PROCESS_CANCELED"
         else "결제 인증에 실패했습니다. 잠시 후 다시 시도해 주세요."
     )
-    return _render_payment_page(order, items_response.data or [], payment_error)
+    return _render_payment_page(order, items, payment_error)
 
 
 @main.route("/order/payment/success")
+@main.route("/payment/success")
 @login_required
 def toss_payment_success():
     if not _toss_payment_enabled():
@@ -1028,8 +865,10 @@ def toss_payment_success():
             message="결제 응답 정보가 올바르지 않습니다.",
         ), 400
     try:
-        received_amount = int(amount_value)
-    except (TypeError, ValueError):
+        if not re.fullmatch(r"[0-9]{1,16}", amount_value):
+            raise ValueError
+        received_amount = won_amount(amount_value)
+    except ValueError:
         return render_template(
             "product_error.html",
             message="결제 금액을 확인할 수 없습니다.",
@@ -1041,7 +880,7 @@ def toss_payment_success():
     order_response = (
         client.table("orders")
         .select(
-            "id, order_number, status, total_amount, shipping_fee, payment_key"
+            "id, profile_id, order_number, status, total_amount, shipping_fee, payment_key"
         )
         .eq("order_number", order_number)
         .eq("profile_id", session["user_id"])
@@ -1055,7 +894,24 @@ def toss_payment_success():
         ), 404
 
     order = order_response.data[0]
-    expected_amount = order["total_amount"] + order["shipping_fee"]
+    if order["profile_id"] != session["user_id"]:
+        return render_template(
+            "product_error.html",
+            message="결제 주문 정보를 확인할 수 없습니다.",
+        ), 404
+    try:
+        expected_amount = won_amount(order["total_amount"])
+    except ValueError:
+        current_app.logger.error("저장된 주문 금액이 올바르지 않습니다: order=%s", order_number)
+        return render_template(
+            "product_error.html",
+            message="주문 금액을 확인할 수 없습니다. 고객센터에 문의해 주세요.",
+        ), 409
+    if expected_amount <= 0:
+        return render_template(
+            "product_error.html",
+            message="무료 주문은 지원하지 않습니다." if expected_amount == 0 else "결제 금액을 확인할 수 없습니다.",
+        ), 409
     if received_amount != expected_amount:
         current_app.logger.warning(
             "토스 결제 금액 불일치: order=%s expected=%s received=%s",
@@ -1080,6 +936,27 @@ def toss_payment_success():
             message="이미 처리 중인 결제입니다. 다시 결제하지 말고 관리자에게 문의해 주세요.",
         ), 409
 
+    try:
+        items_response = (
+            client.table("order_items")
+            .select("quantity, price")
+            .eq("order_id", order["id"])
+            .execute()
+        )
+    except (APIError, httpx.HTTPError):
+        current_app.logger.error("결제 전 주문 상품 조회 실패: order=%s", order_number)
+        return render_template(
+            "product_error.html",
+            message="주문 상품을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        ), 502
+    amounts = order_amounts(order, items_response.data or [])
+    if amounts is None or amounts[2] != expected_amount:
+        current_app.logger.error("주문 상품과 결제 금액 불일치: order=%s", order_number)
+        return render_template(
+            "product_error.html",
+            message="주문 금액을 확인할 수 없습니다. 고객센터에 문의해 주세요.",
+        ), 409
+
     secret_key = _toss_payment_keys()[1]
     if not secret_key:
         return render_template(
@@ -1088,72 +965,60 @@ def toss_payment_success():
         ), 503
     try:
         trusted_client = _trusted_supabase_client()
-        claim_response = (
-            trusted_client.table("orders")
-            .update({"payment_key": payment_key})
-            .eq("id", order["id"])
-            .eq("profile_id", session["user_id"])
-            .eq("status", "pending")
-            .is_("payment_key", "null")
-            .eq("total_amount", order["total_amount"])
-            .eq("shipping_fee", order["shipping_fee"])
-            .select("id")
-            .execute()
-        )
-    except (APIError, httpx.HTTPError, RuntimeError):
-        current_app.logger.exception("토스 테스트 결제 처리 시작 실패: order=%s", order_number)
+    except RuntimeError:
+        current_app.logger.error("결제 후처리 서버 설정 확인 실패: order=%s", order_number)
         return render_template(
             "product_error.html",
-            message="결제 처리 상태를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.",
-        ), 502
-    if len(claim_response.data or []) != 1:
-        return render_template(
-            "product_error.html",
-            message="주문이 변경되었거나 결제가 처리 중입니다. 다시 결제하지 말고 관리자에게 문의해 주세요.",
-        ), 409
-
+            message="결제 서버 설정을 확인할 수 없습니다. 고객센터에 문의해 주세요.",
+        ), 503
     try:
         payment = _approve_toss_payment(
             payment_key,
             order_number,
-            expected_amount,
+            int(expected_amount),
             secret_key,
         )
-    except httpx.HTTPError:
-        current_app.logger.exception("토스 결제 승인 API 요청 실패: order=%s", order_number)
+    except (requests.RequestException, ValueError):
+        current_app.logger.error("토스 승인 결과 확인 및 복구 필요: order=%s", order_number)
         return render_template(
             "product_error.html",
-            message="결제 승인을 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.",
+            message="결제 승인 결과를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 상태 조회 및 복구를 요청해 주세요.",
         ), 502
 
+    try:
+        approved_amount = won_amount(payment.get("totalAmount"))
+    except ValueError:
+        approved_amount = None
     if (
         payment.get("status") != "DONE"
         or payment.get("paymentKey") != payment_key
         or payment.get("orderId") != order_number
-        or payment.get("totalAmount") != expected_amount
+        or approved_amount != expected_amount
     ):
-        current_app.logger.error("토스 결제 승인 응답 검증 실패: order=%s", order_number)
+        current_app.logger.error("토스 승인 응답 확인 및 복구 필요: order=%s", order_number)
         return render_template(
             "product_error.html",
-            message="결제 승인 정보를 검증하지 못했습니다. 고객센터에 문의해 주세요.",
+            message="결제 승인 정보를 검증하지 못했습니다. 다시 결제하지 말고 관리자에게 상태 조회 및 복구를 요청해 주세요.",
         ), 502
 
     try:
-        completed = _complete_toss_order(
-            client,
-            trusted_client,
-            order,
-            session["user_id"],
-            payment_key,
-        )
-    except (APIError, httpx.HTTPError):
-        current_app.logger.exception("토스 결제 주문 최종화 실패: order=%s", order_number)
-        completed = False
-    if not completed:
-        current_app.logger.error("토스 결제 주문 최종화에 실패했습니다: order=%s", order_number)
+        result = trusted_client.rpc(
+            "complete_payment",
+            {
+                "p_order_id": order["id"],
+                "p_profile_id": order["profile_id"],
+                "p_payment_key": payment_key,
+                "p_amount": int(expected_amount),
+            },
+        ).execute()
+    except (APIError, httpx.HTTPError, RuntimeError):
+        current_app.logger.error("토스 승인 후 RPC 복구 필요: order=%s", order_number)
+        result = None
+    if result is None or result.data not in ("applied", "already_applied"):
+        current_app.logger.error("토스 승인 후 주문 상태 확인 및 복구 필요: order=%s", order_number)
         return render_template(
             "product_error.html",
-            message="결제 승인은 확인했지만 주문 처리가 완료되지 않았습니다. 결제를 다시 시도하지 말고 고객센터에 문의해 주세요.",
+            message="결제 승인은 확인했지만 주문 처리가 완료되지 않았습니다. 다시 결제하지 말고 관리자에게 상태 조회 및 복구를 요청해 주세요.",
         ), 502
     return redirect(url_for("main.order_complete", order_id=order["id"]))
 
@@ -1200,15 +1065,16 @@ def order_complete(order_id):
         }
         for item in (items_response.data or [])
     ]
+    amounts = order_amounts(order, items_response.data or [])
+    if amounts is None:
+        current_app.logger.warning("주문 금액 표시 확인 필요: order=%s", order_id)
     return render_template(
         "order_complete.html",
         order=order,
         items=items,
-        subtotal_display=_format_price(order["total_amount"]),
-        shipping_fee_display=_format_price(order["shipping_fee"]),
-        grand_total_display=_format_price(
-            order["total_amount"] + order["shipping_fee"]
-        ),
+        subtotal_display=_format_price(amounts[0]) if amounts else "금액 확인 필요",
+        shipping_fee_display=_format_price(amounts[1]) if amounts else "금액 확인 필요",
+        grand_total_display=_format_price(amounts[2]) if amounts else "금액 확인 필요",
     )
 
 
