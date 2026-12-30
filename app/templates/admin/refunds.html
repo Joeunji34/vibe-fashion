@@ -19,6 +19,8 @@
             <h1 class="h3 mb-0">환불 관리</h1>
           </div>
 
+          <div id="refund-approval-message" class="alert d-none" role="alert" aria-live="polite"></div>
+
           <section class="card border-0 shadow-sm" aria-labelledby="refunds-title">
             <div class="card-header bg-white border-0 pt-4 px-4">
               <h2 class="h5 mb-0" id="refunds-title">환불 신청 목록</h2>
@@ -32,6 +34,7 @@
                       <th scope="col">신청 사유</th>
                       <th scope="col">신청일시</th>
                       <th scope="col" class="pe-4 text-end">주문 금액</th>
+                      <th scope="col" class="pe-4 text-end">처리</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -44,10 +47,17 @@
                       </td>
                       <td class="text-nowrap">{{ refund.created_at_display }}</td>
                       <td class="pe-4 text-end text-nowrap">{{ refund.total_display }}</td>
+                      <td class="pe-4 text-end">
+                        <button
+                          class="btn btn-sm btn-success text-nowrap"
+                          type="button"
+                          data-approve-url="{{ url_for('main.admin_refund_approve', refund_id=refund.id) }}"
+                        >승인</button>
+                      </td>
                     </tr>
                     {% else %}
                     <tr>
-                      <td colspan="4" class="text-center text-secondary py-5">환불 신청 내역이 없습니다.</td>
+                      <td colspan="5" class="text-center text-secondary py-5">환불 신청 내역이 없습니다.</td>
                     </tr>
                     {% endfor %}
                   </tbody>
@@ -59,5 +69,40 @@
       </div>
     </div>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+      const approvalMessage = document.getElementById("refund-approval-message");
+
+      document.querySelectorAll("[data-approve-url]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          approvalMessage.className = "alert d-none";
+
+          try {
+            const response = await fetch(button.dataset.approveUrl, {
+              method: "POST",
+              headers: { Accept: "application/json" },
+            });
+            const result = await response.json();
+            if (!response.ok) {
+              throw new Error(result.error || "환불 승인에 실패했습니다.");
+            }
+
+            approvalMessage.textContent = result.message;
+            approvalMessage.className = "alert alert-success";
+            const row = button.closest("tr");
+            const tableBody = row.parentElement;
+            row.remove();
+            if (!tableBody.querySelector("[data-approve-url]")) {
+              tableBody.innerHTML =
+                '<tr><td colspan="5" class="text-center text-secondary py-5">환불 신청 내역이 없습니다.</td></tr>';
+            }
+          } catch (error) {
+            approvalMessage.textContent = error.message;
+            approvalMessage.className = "alert alert-danger";
+            button.disabled = false;
+          }
+        });
+      });
+    </script>
   </body>
 </html>

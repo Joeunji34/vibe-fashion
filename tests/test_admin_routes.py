@@ -18,6 +18,7 @@ class AdminRoutesTestCase(unittest.TestCase):
                 "SITE_URL": "https://shop.example",
                 "SUPABASE_URL": "https://project.example",
                 "SUPABASE_PUBLISHABLE_KEY": "test-publishable-key",
+                "SUPABASE_SECRET_KEY": "test-service-role-key",
             },
         )
         self.environment.start()
@@ -254,6 +255,7 @@ class AdminRoutesTestCase(unittest.TestCase):
         refunds_query.execute.return_value = SimpleNamespace(
             data=[
                 {
+                    "id": "refund-1",
                     "category": "상품불량",
                     "reason": "봉제선이 풀려 있습니다.",
                     "created_at": "2026-12-30T12:15:00+00:00",
@@ -291,17 +293,120 @@ class AdminRoutesTestCase(unittest.TestCase):
             "봉제선이 풀려 있습니다.",
             "2026-12-30 12:15",
             "25,000원",
+            'data-approve-url="/admin/refunds/refund-1/approve"',
         ):
             self.assertIn(expected, page)
-        self.assertNotIn("승인", page)
         self.assertNotIn("거절", page)
         self.assertNotIn("nav-tabs", page)
         refunds_query.select.assert_called_once_with(
-            "category, reason, created_at, "
+            "id, category, reason, created_at, "
             "orders!refunds_order_id_fkey(order_number, total_amount)"
         )
         refunds_query.eq.assert_called_once_with("status", "requested")
         refunds_query.order.assert_called_once_with("created_at", desc=True)
+
+    def test_admin_refund_approve_uses_trusted_client_and_returns_success(self):
+        client, profile_role_query = self.profile_client("admin")
+        self.set_session_user()
+        trusted_client = unittest.mock.Mock()
+        trusted_client.rpc.return_value.execute.return_value = SimpleNamespace(
+            data="approved"
+        )
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=trusted_client,
+        ):
+            response = self.client.post(
+                "/admin/refunds/refund-1/approve",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"message": "환불이 승인되었습니다"})
+        trusted_client.rpc.assert_called_once_with(
+            "approve_refund",
+            {"p_refund_id": "refund-1"},
+        )
+        profile_role_query.select.assert_called_once_with("role")
+
+    def test_admin_refund_approve_returns_conflict_for_processed_refund(self):
+        client, _ = self.profile_client("admin")
+        self.set_session_user()
+        trusted_client = unittest.mock.Mock()
+        trusted_client.rpc.return_value.execute.return_value = SimpleNamespace(
+            data="conflict"
+        )
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=trusted_client,
+        ):
+            response = self.client.post(
+                "/admin/refunds/refund-1/approve",
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["error"], "이미 처리된 환불 신청입니다.")
+
+    def test_admin_refund_approve_returns_not_found_for_missing_refund(self):
+        client, _ = self.profile_client("admin")
+        self.set_session_user()
+        trusted_client = unittest.mock.Mock()
+        trusted_client.rpc.return_value.execute.return_value = SimpleNamespace(
+            data="not_found"
+        )
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            return_value=trusted_client,
+        ):
+            response = self.client.post(
+                "/admin/refunds/missing/approve",
+            )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_admin_refund_approve_surfaces_trusted_client_errors(self):
+        client, _ = self.profile_client("admin")
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main._trusted_supabase_client",
+            side_effect=RuntimeError("service role is not configured"),
+        ):
+            response = self.client.post(
+                "/admin/refunds/refund-1/approve",
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.json["error"],
+            "환불 승인에 실패했습니다. 다시 시도해 주세요.",
+        )
 
     def test_admin_order_detail_displays_order_items_shipping_and_customer(self):
         client, profile_role_query = self.profile_client("admin")

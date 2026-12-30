@@ -586,7 +586,7 @@ def admin_refunds():
     refunds_response = (
         client.table("refunds")
         .select(
-            "category, reason, created_at, "
+            "id, category, reason, created_at, "
             "orders!refunds_order_id_fkey(order_number, total_amount)"
         )
         .eq("status", "requested")
@@ -614,6 +614,30 @@ def admin_refunds():
         )
 
     return render_template("admin/refunds.html", refunds=refunds)
+
+
+@main.route("/admin/refunds/<refund_id>/approve", methods=["POST"])
+@login_required
+@admin_required
+def admin_refund_approve(refund_id):
+    try:
+        response = _trusted_supabase_client().rpc(
+            "approve_refund",
+            {"p_refund_id": refund_id},
+        ).execute()
+    except (APIError, RuntimeError):
+        current_app.logger.exception("관리자 환불 승인에 실패했습니다.")
+        return jsonify(error="환불 승인에 실패했습니다. 다시 시도해 주세요."), 500
+
+    if response.data == "not_found":
+        return jsonify(error="환불 신청을 찾을 수 없습니다."), 404
+    if response.data == "conflict":
+        return jsonify(error="이미 처리된 환불 신청입니다."), 409
+    if response.data != "approved":
+        current_app.logger.error("환불 승인 처리에서 예상하지 못한 응답을 받았습니다.")
+        return jsonify(error="환불 승인에 실패했습니다. 다시 시도해 주세요."), 500
+
+    return jsonify(message="환불이 승인되었습니다")
 
 
 @main.route("/admin/orders/<order_id>")
