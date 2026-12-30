@@ -2,7 +2,7 @@ import os
 import tempfile
 
 from cachelib.file import FileSystemCache
-from flask import Flask
+from flask import Flask, render_template
 from dotenv import load_dotenv
 from flask_session import Session
 
@@ -85,4 +85,17 @@ def create_app():
 
     app.register_blueprint(main)
     app.register_blueprint(auth)
+
+    @app.errorhandler(403)
+    def handle_forbidden(_error):
+        return (
+            render_template(
+                "product_error.html",
+                message="이 페이지에 접근할 권한이 없습니다.",
+                error_title="접근 권한이 없습니다",
+                error_hint="계정 권한을 확인하거나 쇼핑을 계속해 주세요.",
+            ),
+            403,
+        )
+
     return app
