@@ -4,7 +4,7 @@ import re
 import secrets
 import uuid
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -474,13 +474,118 @@ def admin():
     )
 
 
-@main.route("/admin/products")
+@main.route("/admin/products", methods=["GET", "POST"])
 @login_required
 @admin_required
 def admin_products():
     client = get_authenticated_supabase_client()
     if client is None:
+        if request.method == "POST":
+            return jsonify(error="로그인이 만료되었습니다. 다시 로그인해 주세요."), 401
         return redirect(url_for("auth.login", error="session_expired"))
+
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        category_id_value = request.form.get("category_id", "").strip()
+        image_url = request.form.get("image_url", "").strip()
+        description = request.form.get("description", "").strip() or None
+
+        if not name or not category_id_value or not image_url:
+            return jsonify(error="이름, 카테고리, 이미지 URL을 입력해 주세요."), 400
+
+        try:
+            category_id = int(category_id_value)
+        except ValueError:
+            return jsonify(error="카테고리를 선택해 주세요."), 400
+        if category_id <= 0:
+            return jsonify(error="카테고리를 선택해 주세요."), 400
+
+        try:
+            price = Decimal(request.form.get("price", "").strip())
+        except (InvalidOperation, ValueError):
+            return jsonify(error="정가는 0보다 큰 숫자로 입력해 주세요."), 400
+        if not price.is_finite() or price <= 0:
+            return jsonify(error="정가는 0보다 큰 숫자로 입력해 주세요."), 400
+
+        sale_price_value = request.form.get("sale_price", "").strip()
+        sale_price = None
+        if sale_price_value:
+            try:
+                sale_price = Decimal(sale_price_value)
+            except (InvalidOperation, ValueError):
+                return jsonify(error="판매가를 올바른 숫자로 입력해 주세요."), 400
+            if (
+                not sale_price.is_finite()
+                or sale_price < 0
+                or sale_price > price
+            ):
+                return jsonify(error="판매가는 0 이상 정가 이하로 입력해 주세요."), 400
+
+        try:
+            image_parts = urlsplit(image_url)
+        except ValueError:
+            return jsonify(error="이미지 URL을 올바르게 입력해 주세요."), 400
+        if (
+            image_parts.scheme not in {"http", "https"}
+            or not image_parts.hostname
+            or image_parts.username is not None
+            or image_parts.password is not None
+        ):
+            return jsonify(error="이미지 URL은 올바른 HTTP 또는 HTTPS 주소여야 합니다."), 400
+
+        try:
+            category_response = (
+                client.table("categories")
+                .select("id, name")
+                .eq("id", category_id)
+                .limit(1)
+                .execute()
+            )
+            category_rows = category_response.data or []
+            if not category_rows:
+                return jsonify(error="선택한 카테고리를 찾을 수 없습니다."), 400
+
+            product_response = (
+                client.table("products")
+                .insert(
+                    {
+                        "name": name,
+                        "category_id": category_id,
+                        "price": format(price, "f"),
+                        "sale_price": (
+                            format(sale_price, "f")
+                            if sale_price is not None
+                            else None
+                        ),
+                        "description": description,
+                        "thumbnail_url": image_url,
+                        "is_active": True,
+                        "product_images": [
+                            {
+                                "image_url": image_url,
+                                "is_representative": True,
+                                "sort_order": 0,
+                            }
+                        ],
+                    }
+                )
+                .select("id, name, category_id, price, sale_price, is_active")
+                .single()
+                .execute()
+            )
+        except APIError:
+            current_app.logger.exception("관리자 상품 등록에 실패했습니다.")
+            return jsonify(error="상품을 등록하지 못했습니다. 입력 정보를 확인해 주세요."), 500
+
+        product = product_response.data
+        if not product:
+            current_app.logger.error("상품 등록 응답에 상품 정보가 없습니다.")
+            return jsonify(error="상품 등록 결과를 확인하지 못했습니다."), 500
+        product["category"] = category_rows[0]["name"]
+        product["price_display"] = "{:,}원".format(
+            int(won_amount(product["price"]))
+        )
+        return jsonify(product=product), 201
 
     products_response = (
         client.table("products")
@@ -517,6 +622,7 @@ def admin_products():
     return render_template(
         "admin/products.html",
         products=products,
+        categories=categories_response.data or [],
         active_page="products",
     )
 
