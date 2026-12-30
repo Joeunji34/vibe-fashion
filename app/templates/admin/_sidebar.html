@@ -1,0 +1,20 @@
+<aside class="col-12 col-lg-2 bg-white border-end p-3">
+  <a class="navbar-brand brand-mark d-block mb-4" href="{{ url_for('main.admin') }}">VIBE<span>-</span>FASHION</a>
+  <nav aria-label="관리자 메뉴">
+    <div class="nav nav-pills flex-column gap-1">
+      <a
+        class="nav-link {% if active_page == 'dashboard' %}active{% else %}text-secondary{% endif %}"
+        href="{{ url_for('main.admin') }}"
+        {% if active_page == 'dashboard' %}aria-current="page"{% endif %}
+      >대시보드</a>
+      <a
+        class="nav-link {% if active_page == 'products' %}active{% else %}text-secondary{% endif %}"
+        href="{{ url_for('main.admin_products') }}"
+        {% if active_page == 'products' %}aria-current="page"{% endif %}
+      >상품관리</a>
+      <a class="nav-link text-secondary" href="#" aria-disabled="true">주문관리</a>
+      <a class="nav-link text-secondary" href="#" aria-disabled="true">환불관리</a>
+    </div>
+  </nav>
+  <a class="btn btn-outline-secondary btn-sm mt-4" href="{{ url_for('main.home') }}">쇼핑몰로 이동</a>
+</aside>

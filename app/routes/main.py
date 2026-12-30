@@ -474,6 +474,53 @@ def admin():
     )
 
 
+@main.route("/admin/products")
+@login_required
+@admin_required
+def admin_products():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    products_response = (
+        client.table("products")
+        .select("id, name, category_id, price, is_active")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    categories_response = client.table("categories").select("id, name").execute()
+    options_response = (
+        client.table("product_options")
+        .select("product_id, stock")
+        .execute()
+    )
+    category_names = {
+        category["id"]: category["name"]
+        for category in categories_response.data or []
+    }
+    stock_by_product = {}
+    for option in options_response.data or []:
+        product_id = option["product_id"]
+        stock_by_product[product_id] = (
+            stock_by_product.get(product_id, 0) + option["stock"]
+        )
+
+    products = []
+    for product in products_response.data or []:
+        product["category"] = category_names.get(product.get("category_id"))
+        product["price_display"] = "{:,}원".format(
+            int(won_amount(product["price"]))
+        )
+        product["stock"] = stock_by_product.get(product["id"], 0)
+        products.append(product)
+
+    return render_template(
+        "admin/products.html",
+        products=products,
+        active_page="products",
+    )
+
+
 @main.route("/products")
 def product_list():
     products = (

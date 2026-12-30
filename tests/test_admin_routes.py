@@ -43,12 +43,15 @@ class AdminRoutesTestCase(unittest.TestCase):
         return client, profile_query
 
     def test_admin_redirects_when_user_id_is_missing(self):
-        response = self.client.get("/admin")
+        for path in ("/admin", "/admin/products"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(
-            response.headers["Location"], "/auth/login?error=login_required"
-        )
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(
+                    response.headers["Location"],
+                    "/auth/login?error=login_required",
+                )
 
     def test_admin_returns_forbidden_for_non_admin_profile(self):
         client, profile_query = self.profile_client("customer")
@@ -154,6 +157,83 @@ class AdminRoutesTestCase(unittest.TestCase):
             "status", ["paid", "preparing", "shipped", "delivered"]
         )
         recent_orders_query.limit.assert_called_once_with(5)
+
+    def test_admin_products_displays_all_products_and_summed_option_stock(self):
+        client, profile_role_query = self.profile_client("admin")
+        products_query = unittest.mock.Mock()
+        products_query.select.return_value = products_query
+        products_query.order.return_value = products_query
+        products_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "product-1",
+                    "name": "봄 재킷",
+                    "category_id": "category-1",
+                    "price": 49000,
+                    "is_active": True,
+                },
+                {
+                    "id": "product-2",
+                    "name": "품절 셔츠",
+                    "category_id": "category-2",
+                    "price": 25000,
+                    "is_active": False,
+                },
+            ]
+        )
+        categories_query = unittest.mock.Mock()
+        categories_query.select.return_value = categories_query
+        categories_query.execute.return_value = SimpleNamespace(
+            data=[
+                {"id": "category-1", "name": "아우터"},
+                {"id": "category-2", "name": "상의"},
+            ]
+        )
+        options_query = unittest.mock.Mock()
+        options_query.select.return_value = options_query
+        options_query.execute.return_value = SimpleNamespace(
+            data=[
+                {"product_id": "product-1", "stock": 2},
+                {"product_id": "product-1", "stock": 3},
+            ]
+        )
+        table_queries = {
+            "profiles": iter([profile_role_query]),
+            "products": iter([products_query]),
+            "categories": iter([categories_query]),
+            "product_options": iter([options_query]),
+        }
+        client.table = lambda table_name: next(table_queries[table_name])
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.get("/admin/products")
+
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn("봄 재킷", page)
+        self.assertIn("아우터", page)
+        self.assertIn("49,000원", page)
+        self.assertIn("5개", page)
+        self.assertIn("품절 셔츠", page)
+        self.assertIn("비활성", page)
+        self.assertIn("0개", page)
+        self.assertIn('href="/admin/products"', page)
+        self.assertIn('aria-current="page"', page)
+        self.assertNotIn("<button", page)
+        products_query.select.assert_called_once_with(
+            "id, name, category_id, price, is_active"
+        )
+        products_query.order.assert_called_once_with("created_at", desc=True)
+        categories_query.select.assert_called_once_with("id, name")
+        products_query.eq.assert_not_called()
+        options_query.select.assert_called_once_with("product_id, stock")
 
 
 if __name__ == "__main__":
