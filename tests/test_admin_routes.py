@@ -197,11 +197,26 @@ class AdminRoutesTestCase(unittest.TestCase):
                 {"product_id": "product-1", "stock": 3},
             ]
         )
+        images_query = unittest.mock.Mock()
+        images_query.select.return_value = images_query
+        images_query.in_.return_value = images_query
+        images_query.order.return_value = images_query
+        images_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "product_id": "product-1",
+                    "image_url": "https://example.com/jacket.jpg",
+                    "is_representative": True,
+                    "sort_order": 0,
+                }
+            ]
+        )
         table_queries = {
             "profiles": iter([profile_role_query]),
             "products": iter([products_query]),
             "categories": iter([categories_query]),
             "product_options": iter([options_query]),
+            "product_images": iter([images_query]),
         }
         client.table = lambda table_name: next(table_queries[table_name])
         self.set_session_user()
@@ -226,14 +241,268 @@ class AdminRoutesTestCase(unittest.TestCase):
         self.assertIn("0개", page)
         self.assertIn('href="/admin/products"', page)
         self.assertIn('aria-current="page"', page)
-        self.assertNotIn("<button", page)
+        self.assertIn("신규 상품 등록", page)
+        self.assertIn("data-image-url=\"https://example.com/jacket.jpg\"", page)
+        self.assertIn(">수정</button>", page)
         products_query.select.assert_called_once_with(
-            "id, name, category_id, price, is_active"
+            "id, name, category_id, price, sale_price, description, "
+            "thumbnail_url, is_active"
         )
         products_query.order.assert_called_once_with("created_at", desc=True)
         categories_query.select.assert_called_once_with("id, name")
         products_query.eq.assert_not_called()
         options_query.select.assert_called_once_with("product_id, stock")
+        images_query.select.assert_called_once_with(
+            "product_id, image_url, is_representative, sort_order"
+        )
+
+    def test_admin_product_create_saves_product_and_representative_image(self):
+        client, profile_role_query = self.profile_client("admin")
+        categories_query = unittest.mock.Mock()
+        categories_query.select.return_value = categories_query
+        categories_query.eq.return_value = categories_query
+        categories_query.limit.return_value = categories_query
+        categories_query.execute.return_value = SimpleNamespace(
+            data=[{"id": 3, "name": "상의"}]
+        )
+        products_query = unittest.mock.Mock()
+        products_query.insert.return_value = products_query
+        products_query.select.return_value = products_query
+        products_query.single.return_value = products_query
+        products_query.execute.return_value = SimpleNamespace(
+            data={
+                "id": "product-3",
+                "name": "새 셔츠",
+                "category_id": 3,
+                "price": "25000",
+                "sale_price": None,
+                "is_active": True,
+            }
+        )
+        table_queries = {
+            "profiles": profile_role_query,
+            "categories": categories_query,
+            "products": products_query,
+        }
+        client.table = lambda table_name: table_queries[table_name]
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.post(
+                "/admin/products",
+                data={
+                    "name": "새 셔츠",
+                    "category_id": "3",
+                    "price": "25000",
+                    "sale_price": "",
+                    "description": "면 소재 셔츠",
+                    "image_url": "https://example.com/shirt.jpg",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["product"]["category"], "상의")
+        self.assertEqual(response.json["product"]["price_display"], "25,000원")
+        products_query.insert.assert_called_once_with(
+            {
+                "name": "새 셔츠",
+                "category_id": 3,
+                "price": "25000",
+                "sale_price": None,
+                "description": "면 소재 셔츠",
+                "thumbnail_url": "https://example.com/shirt.jpg",
+                "is_active": True,
+                "product_images": [
+                    {
+                        "image_url": "https://example.com/shirt.jpg",
+                        "is_representative": True,
+                        "sort_order": 0,
+                    }
+                ],
+            }
+        )
+        categories_query.eq.assert_called_once_with("id", 3)
+
+    def test_admin_product_create_rejects_invalid_prices(self):
+        client, profile_role_query = self.profile_client("admin")
+        products_query = unittest.mock.Mock()
+        categories_query = unittest.mock.Mock()
+        table_queries = {
+            "profiles": profile_role_query,
+            "categories": categories_query,
+            "products": products_query,
+        }
+        client.table = lambda table_name: table_queries[table_name]
+        self.set_session_user()
+
+        invalid_prices = (
+            {"price": "0", "sale_price": ""},
+            {"price": "100", "sale_price": "-1"},
+            {"price": "100", "sale_price": "101"},
+            {"price": "NaN", "sale_price": ""},
+        )
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            for prices in invalid_prices:
+                with self.subTest(prices=prices):
+                    response = self.client.post(
+                        "/admin/products",
+                        data={
+                            "name": "새 상품",
+                            "category_id": "3",
+                            "image_url": "https://example.com/item.jpg",
+                            **prices,
+                        },
+                    )
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("error", response.json)
+
+        categories_query.select.assert_not_called()
+        products_query.insert.assert_not_called()
+
+    def test_admin_product_update_updates_product_and_representative_image(self):
+        client, profile_role_query = self.profile_client("admin")
+        categories_query = unittest.mock.Mock()
+        categories_query.select.return_value = categories_query
+        categories_query.eq.return_value = categories_query
+        categories_query.limit.return_value = categories_query
+        categories_query.execute.return_value = SimpleNamespace(
+            data=[{"id": 3, "name": "상의"}]
+        )
+        products_query = unittest.mock.Mock()
+        products_query.update.return_value = products_query
+        products_query.eq.return_value = products_query
+        products_query.select.return_value = products_query
+        products_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "product-1",
+                    "name": "수정 셔츠",
+                    "category_id": 3,
+                    "price": "30000",
+                    "sale_price": None,
+                }
+            ]
+        )
+        images_query = unittest.mock.Mock()
+        images_query.select.return_value = images_query
+        images_query.eq.return_value = images_query
+        images_query.order.return_value = images_query
+        images_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "image-1",
+                    "is_representative": True,
+                    "sort_order": 0,
+                }
+            ]
+        )
+        images_query.update.return_value = images_query
+        table_queries = {
+            "profiles": profile_role_query,
+            "categories": categories_query,
+            "products": products_query,
+            "product_images": images_query,
+        }
+        client.table = lambda table_name: table_queries[table_name]
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.patch(
+                "/admin/products/product-1",
+                data={
+                    "name": "수정 셔츠",
+                    "category_id": "3",
+                    "price": "30000",
+                    "sale_price": "",
+                    "description": "새 설명",
+                    "image_url": "https://example.com/new-shirt.jpg",
+                },
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["product"]["category"], "상의")
+        self.assertEqual(response.json["product"]["price_display"], "30,000원")
+        self.assertEqual(
+            response.json["product"]["image_url"],
+            "https://example.com/new-shirt.jpg",
+        )
+        products_query.update.assert_called_once_with(
+            {
+                "name": "수정 셔츠",
+                "category_id": 3,
+                "price": "30000",
+                "sale_price": None,
+                "description": "새 설명",
+                "thumbnail_url": "https://example.com/new-shirt.jpg",
+            }
+        )
+        images_query.update.assert_called_once_with(
+            {"image_url": "https://example.com/new-shirt.jpg"}
+        )
+        images_query.eq.assert_called_with("id", "image-1")
+
+    def test_admin_product_update_rejects_invalid_prices(self):
+        client, profile_role_query = self.profile_client("admin")
+        categories_query = unittest.mock.Mock()
+        products_query = unittest.mock.Mock()
+        client.table = lambda table_name: {
+            "profiles": profile_role_query,
+            "categories": categories_query,
+            "products": products_query,
+        }[table_name]
+        self.set_session_user()
+        invalid_prices = (
+            {"price": "0", "sale_price": ""},
+            {"price": "100", "sale_price": "-1"},
+            {"price": "100", "sale_price": "101"},
+            {"price": "NaN", "sale_price": ""},
+        )
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            for prices in invalid_prices:
+                with self.subTest(prices=prices):
+                    response = self.client.patch(
+                        "/admin/products/product-1",
+                        data={
+                            "name": "상품",
+                            "category_id": "3",
+                            "image_url": "https://example.com/item.jpg",
+                            **prices,
+                        },
+                    )
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("error", response.json)
+
+        categories_query.select.assert_not_called()
+        products_query.update.assert_not_called()
 
 
 if __name__ == "__main__":

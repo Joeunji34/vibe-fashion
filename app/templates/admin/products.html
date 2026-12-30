@@ -19,8 +19,11 @@
           </div>
 
           <section class="card border-0 shadow-sm" aria-labelledby="products-title">
-            <div class="card-header bg-white border-0 pt-4 px-4">
+            <div class="card-header bg-white border-0 pt-4 px-4 d-flex justify-content-between align-items-center gap-3">
               <h2 class="h5 mb-0" id="products-title">전체 상품</h2>
+              <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newProductModal">
+                신규 상품 등록
+              </button>
             </div>
             <div class="card-body p-0">
               <div class="table-responsive">
@@ -32,11 +35,12 @@
                       <th scope="col">가격</th>
                       <th scope="col">재고</th>
                       <th scope="col" class="pe-4">활성상태</th>
+                      <th scope="col" class="pe-4">관리</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody id="productsTableBody">
                     {% for product in products %}
-                    <tr>
+                    <tr data-product-id="{{ product.id }}">
                       <td class="ps-4 fw-medium">{{ product.name }}</td>
                       <td>{{ product.category or "정보 없음" }}</td>
                       <td class="text-nowrap">{{ product.price_display }}</td>
@@ -48,10 +52,23 @@
                         <span class="badge text-bg-secondary">비활성</span>
                         {% endif %}
                       </td>
+                      <td class="pe-4">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-outline-primary"
+                          data-edit-product
+                          data-name="{{ product.name }}"
+                          data-category-id="{{ product.category_id }}"
+                          data-price="{{ product.price }}"
+                          data-sale-price="{{ product.sale_price if product.sale_price is not none else '' }}"
+                          data-description="{{ product.description or '' }}"
+                          data-image-url="{{ product.image_url }}"
+                        >수정</button>
+                      </td>
                     </tr>
                     {% else %}
                     <tr>
-                      <td colspan="5" class="text-center text-secondary py-5">등록된 상품이 없습니다.</td>
+                      <td colspan="6" class="text-center text-secondary py-5" data-empty-products>등록된 상품이 없습니다.</td>
                     </tr>
                     {% endfor %}
                   </tbody>
@@ -62,6 +79,270 @@
         </main>
       </div>
     </div>
+
+    <div class="modal fade" id="newProductModal" tabindex="-1" aria-labelledby="newProductModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+          <form id="newProductForm" action="{{ url_for('main.admin_products') }}" method="post">
+            <div class="modal-header">
+              <h2 class="modal-title fs-5" id="newProductModalLabel">신규 상품 등록</h2>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+              <div id="newProductError" class="alert alert-danger d-none" role="alert"></div>
+              <div class="row g-3">
+                <div class="col-md-6">
+                  <label for="productName" class="form-label">이름</label>
+                  <input type="text" class="form-control" id="productName" name="name" required>
+                </div>
+                <div class="col-md-6">
+                  <label for="productCategory" class="form-label">카테고리</label>
+                  <select class="form-select" id="productCategory" name="category_id" required>
+                    <option value="">카테고리 선택</option>
+                    {% for category in categories %}
+                    <option value="{{ category.id }}">{{ category.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-md-6">
+                  <label for="productPrice" class="form-label">정가</label>
+                  <input type="number" class="form-control" id="productPrice" name="price" min="0.01" step="any" required>
+                </div>
+                <div class="col-md-6">
+                  <label for="productSalePrice" class="form-label">판매가 <span class="text-secondary">(선택)</span></label>
+                  <input type="number" class="form-control" id="productSalePrice" name="sale_price" min="0" step="any">
+                </div>
+                <div class="col-12">
+                  <label for="productDescription" class="form-label">설명</label>
+                  <textarea class="form-control" id="productDescription" name="description" rows="3"></textarea>
+                </div>
+                <div class="col-12">
+                  <label for="productImageUrl" class="form-label">이미지 URL</label>
+                  <input type="url" class="form-control" id="productImageUrl" name="image_url" placeholder="https://example.com/image.jpg" required>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">취소</button>
+              <button type="submit" class="btn btn-primary" id="newProductSubmit">등록</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="editProductModal" tabindex="-1" aria-labelledby="editProductModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+          <form id="editProductForm" method="post">
+            <div class="modal-header">
+              <h2 class="modal-title fs-5" id="editProductModalLabel">상품 수정</h2>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+              <div id="editProductError" class="alert alert-danger d-none" role="alert"></div>
+              <div class="row g-3">
+                <div class="col-md-6">
+                  <label for="editProductName" class="form-label">이름</label>
+                  <input type="text" class="form-control" id="editProductName" name="name" required>
+                </div>
+                <div class="col-md-6">
+                  <label for="editProductCategory" class="form-label">카테고리</label>
+                  <select class="form-select" id="editProductCategory" name="category_id" required>
+                    <option value="">카테고리 선택</option>
+                    {% for category in categories %}
+                    <option value="{{ category.id }}">{{ category.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-md-6">
+                  <label for="editProductPrice" class="form-label">정가</label>
+                  <input type="number" class="form-control" id="editProductPrice" name="price" min="0.01" step="any" required>
+                </div>
+                <div class="col-md-6">
+                  <label for="editProductSalePrice" class="form-label">판매가 <span class="text-secondary">(선택)</span></label>
+                  <input type="number" class="form-control" id="editProductSalePrice" name="sale_price" min="0" step="any">
+                </div>
+                <div class="col-12">
+                  <label for="editProductDescription" class="form-label">설명</label>
+                  <textarea class="form-control" id="editProductDescription" name="description" rows="3"></textarea>
+                </div>
+                <div class="col-12">
+                  <label for="editProductImageUrl" class="form-label">이미지 URL</label>
+                  <input type="url" class="form-control" id="editProductImageUrl" name="image_url" placeholder="https://example.com/image.jpg" required>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">취소</button>
+              <button type="submit" class="btn btn-primary" id="editProductSubmit">저장</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+      const newProductForm = document.getElementById("newProductForm");
+      const newProductError = document.getElementById("newProductError");
+      const newProductSubmit = document.getElementById("newProductSubmit");
+      const productsTableBody = document.getElementById("productsTableBody");
+      const editProductForm = document.getElementById("editProductForm");
+      const editProductError = document.getElementById("editProductError");
+      const editProductSubmit = document.getElementById("editProductSubmit");
+      let editProductRow;
+
+      function addEditButton(row, product) {
+        const actionCell = document.createElement("td");
+        actionCell.className = "pe-4";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-primary";
+        button.dataset.editProduct = "";
+        button.dataset.name = product.name;
+        button.dataset.categoryId = product.category_id;
+        button.dataset.price = product.price;
+        button.dataset.salePrice = product.sale_price ?? "";
+        button.dataset.description = product.description ?? "";
+        button.dataset.imageUrl = product.image_url ?? "";
+        button.textContent = "수정";
+        actionCell.appendChild(button);
+        row.appendChild(actionCell);
+      }
+
+      function addProductRow(product) {
+        const emptyRow = productsTableBody.querySelector("[data-empty-products]");
+        if (emptyRow) {
+          emptyRow.closest("tr").remove();
+        }
+
+        const row = document.createElement("tr");
+        row.dataset.productId = product.id;
+        const values = [
+          { text: product.name, className: "ps-4 fw-medium" },
+          { text: product.category },
+          { text: product.price_display, className: "text-nowrap" },
+          { text: "0개" },
+        ];
+        values.forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value.text;
+          if (value.className) {
+            cell.className = value.className;
+          }
+          row.appendChild(cell);
+        });
+        const statusCell = document.createElement("td");
+        statusCell.className = "pe-4";
+        const statusBadge = document.createElement("span");
+        statusBadge.className = "badge text-bg-success";
+        statusBadge.textContent = "활성";
+        statusCell.appendChild(statusBadge);
+        row.appendChild(statusCell);
+        addEditButton(row, product);
+        productsTableBody.prepend(row);
+      }
+
+      productsTableBody.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-edit-product]");
+        if (!button) {
+          return;
+        }
+
+        editProductRow = button.closest("tr");
+        editProductForm.action =
+          `/admin/products/${encodeURIComponent(editProductRow.dataset.productId)}`;
+        editProductForm.elements.name.value = button.dataset.name;
+        editProductForm.elements.category_id.value = button.dataset.categoryId;
+        editProductForm.elements.price.value = button.dataset.price;
+        editProductForm.elements.sale_price.value = button.dataset.salePrice;
+        editProductForm.elements.description.value = button.dataset.description;
+        editProductForm.elements.image_url.value = button.dataset.imageUrl;
+        editProductError.classList.add("d-none");
+        bootstrap.Modal.getOrCreateInstance(
+          document.getElementById("editProductModal")
+        ).show();
+      });
+
+      editProductForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!editProductForm.reportValidity()) {
+          return;
+        }
+
+        editProductError.classList.add("d-none");
+        editProductSubmit.disabled = true;
+        try {
+          const response = await fetch(editProductForm.action, {
+            method: "PATCH",
+            headers: { Accept: "application/json" },
+            body: new FormData(editProductForm),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(result.error || "상품을 수정하지 못했습니다.");
+          }
+
+          const product = result.product;
+          editProductRow.cells[0].textContent = product.name;
+          editProductRow.cells[1].textContent = product.category;
+          editProductRow.cells[2].textContent = product.price_display;
+          const editButton = editProductRow.querySelector("[data-edit-product]");
+          editButton.dataset.name = product.name;
+          editButton.dataset.categoryId = product.category_id;
+          editButton.dataset.price = product.price;
+          editButton.dataset.salePrice = product.sale_price ?? "";
+          editButton.dataset.description = product.description ?? "";
+          editButton.dataset.imageUrl = product.image_url;
+          bootstrap.Modal.getOrCreateInstance(
+            document.getElementById("editProductModal")
+          ).hide();
+        } catch (error) {
+          editProductError.textContent =
+            error instanceof Error && error.name === "Error"
+              ? error.message
+              : "상품 수정 중 통신 오류가 발생했습니다. 다시 시도해 주세요.";
+          editProductError.classList.remove("d-none");
+        } finally {
+          editProductSubmit.disabled = false;
+        }
+      });
+
+      newProductForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!newProductForm.reportValidity()) {
+          return;
+        }
+
+        newProductError.classList.add("d-none");
+        newProductSubmit.disabled = true;
+        try {
+          const response = await fetch(newProductForm.action, {
+            method: "POST",
+            headers: { Accept: "application/json" },
+            body: new FormData(newProductForm),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(result.error || "상품을 등록하지 못했습니다.");
+          }
+
+          addProductRow(result.product);
+          bootstrap.Modal.getOrCreateInstance(
+            document.getElementById("newProductModal")
+          ).hide();
+          newProductForm.reset();
+        } catch (error) {
+          newProductError.textContent =
+            error instanceof Error && error.name === "Error"
+              ? error.message
+              : "상품 등록 중 통신 오류가 발생했습니다. 다시 시도해 주세요.";
+          newProductError.classList.remove("d-none");
+        } finally {
+          newProductSubmit.disabled = false;
+        }
+      });
+    </script>
   </body>
 </html>

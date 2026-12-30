@@ -582,6 +582,8 @@ def admin_products():
             current_app.logger.error("상품 등록 응답에 상품 정보가 없습니다.")
             return jsonify(error="상품 등록 결과를 확인하지 못했습니다."), 500
         product["category"] = category_rows[0]["name"]
+        product["description"] = description
+        product["image_url"] = image_url
         product["price_display"] = "{:,}원".format(
             int(won_amount(product["price"]))
         )
@@ -589,7 +591,10 @@ def admin_products():
 
     products_response = (
         client.table("products")
-        .select("id, name, category_id, price, is_active")
+        .select(
+            "id, name, category_id, price, sale_price, description, "
+            "thumbnail_url, is_active"
+        )
         .order("created_at", desc=True)
         .execute()
     )
@@ -610,9 +615,37 @@ def admin_products():
             stock_by_product.get(product_id, 0) + option["stock"]
         )
 
+    product_rows = products_response.data or []
+    product_ids = [product["id"] for product in product_rows]
+    images_by_product = {}
+    if product_ids:
+        images_response = (
+            client.table("product_images")
+            .select("product_id, image_url, is_representative, sort_order")
+            .in_("product_id", product_ids)
+            .order("sort_order")
+            .execute()
+        )
+        for image in images_response.data or []:
+            images_by_product.setdefault(image["product_id"], []).append(image)
+
     products = []
-    for product in products_response.data or []:
+    for product in product_rows:
         product["category"] = category_names.get(product.get("category_id"))
+        product_images = images_by_product.get(product["id"], [])
+        representative_image = next(
+            (
+                image
+                for image in product_images
+                if image["is_representative"]
+            ),
+            product_images[0] if product_images else None,
+        )
+        product["image_url"] = (
+            representative_image["image_url"]
+            if representative_image
+            else product.get("thumbnail_url") or ""
+        )
         product["price_display"] = "{:,}원".format(
             int(won_amount(product["price"]))
         )
@@ -625,6 +658,143 @@ def admin_products():
         categories=categories_response.data or [],
         active_page="products",
     )
+
+
+@main.route("/admin/products/<product_id>", methods=["PATCH"])
+@login_required
+@admin_required
+def admin_product_update(product_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return jsonify(error="로그인이 만료되었습니다. 다시 로그인해 주세요."), 401
+
+    name = request.form.get("name", "").strip()
+    category_id_value = request.form.get("category_id", "").strip()
+    image_url = request.form.get("image_url", "").strip()
+    description = request.form.get("description", "").strip() or None
+
+    if not name or not category_id_value or not image_url:
+        return jsonify(error="이름, 카테고리, 이미지 URL을 입력해 주세요."), 400
+
+    try:
+        category_id = int(category_id_value)
+    except ValueError:
+        return jsonify(error="카테고리를 선택해 주세요."), 400
+    if category_id <= 0:
+        return jsonify(error="카테고리를 선택해 주세요."), 400
+
+    try:
+        price = Decimal(request.form.get("price", "").strip())
+    except (InvalidOperation, ValueError):
+        return jsonify(error="정가는 0보다 큰 숫자로 입력해 주세요."), 400
+    if not price.is_finite() or price <= 0:
+        return jsonify(error="정가는 0보다 큰 숫자로 입력해 주세요."), 400
+
+    sale_price_value = request.form.get("sale_price", "").strip()
+    sale_price = None
+    if sale_price_value:
+        try:
+            sale_price = Decimal(sale_price_value)
+        except (InvalidOperation, ValueError):
+            return jsonify(error="판매가를 올바른 숫자로 입력해 주세요."), 400
+        if (
+            not sale_price.is_finite()
+            or sale_price < 0
+            or sale_price > price
+        ):
+            return jsonify(error="판매가는 0 이상 정가 이하로 입력해 주세요."), 400
+
+    try:
+        image_parts = urlsplit(image_url)
+    except ValueError:
+        return jsonify(error="이미지 URL을 올바르게 입력해 주세요."), 400
+    if (
+        image_parts.scheme not in {"http", "https"}
+        or not image_parts.hostname
+        or image_parts.username is not None
+        or image_parts.password is not None
+    ):
+        return jsonify(error="이미지 URL은 올바른 HTTP 또는 HTTPS 주소여야 합니다."), 400
+
+    try:
+        category_response = (
+            client.table("categories")
+            .select("id, name")
+            .eq("id", category_id)
+            .limit(1)
+            .execute()
+        )
+        category_rows = category_response.data or []
+        if not category_rows:
+            return jsonify(error="선택한 카테고리를 찾을 수 없습니다."), 400
+
+        product_response = (
+            client.table("products")
+            .update(
+                {
+                    "name": name,
+                    "category_id": category_id,
+                    "price": format(price, "f"),
+                    "sale_price": (
+                        format(sale_price, "f")
+                        if sale_price is not None
+                        else None
+                    ),
+                    "description": description,
+                    "thumbnail_url": image_url,
+                }
+            )
+            .eq("id", product_id)
+            .select("id, name, category_id, price, sale_price")
+            .execute()
+        )
+        updated_products = product_response.data or []
+        if not updated_products:
+            return jsonify(error="수정할 상품을 찾을 수 없습니다."), 404
+
+        images_response = (
+            client.table("product_images")
+            .select("id, is_representative, sort_order")
+            .eq("product_id", product_id)
+            .order("sort_order")
+            .execute()
+        )
+        images = images_response.data or []
+        representative_image = next(
+            (image for image in images if image["is_representative"]),
+            images[0] if images else None,
+        )
+        if representative_image:
+            image_changes = {"image_url": image_url}
+            if not representative_image["is_representative"]:
+                image_changes["is_representative"] = True
+            (
+                client.table("product_images")
+                .update(image_changes)
+                .eq("id", representative_image["id"])
+                .execute()
+            )
+        else:
+            client.table("product_images").insert(
+                {
+                    "product_id": product_id,
+                    "image_url": image_url,
+                    "is_representative": True,
+                    "sort_order": 0,
+                }
+            ).execute()
+    except APIError:
+        current_app.logger.exception("관리자 상품 수정에 실패했습니다.")
+        return jsonify(error="상품을 수정하지 못했습니다. 입력 정보를 확인해 주세요."), 500
+
+    product = updated_products[0]
+    product["category"] = category_rows[0]["name"]
+    product["description"] = description
+    product["image_url"] = image_url
+    product["price_display"] = "{:,}원".format(
+        int(won_amount(product["price"]))
+    )
+    return jsonify(product=product)
 
 
 @main.route("/products")
