@@ -21,7 +21,7 @@
         <div class="card-body p-4 p-md-5">
           <div class="text-center mb-4">
             <p class="eyebrow mb-2">ORDER COMPLETE</p>
-            <h1 class="h2">주문이 완료되었습니다</h1>
+            <h1 class="h2">{% if order.status == "cancelled" %}주문이 취소되었습니다{% else %}주문이 완료되었습니다{% endif %}</h1>
             <p class="text-secondary mb-0">주문번호: <strong>{{ order.order_number }}</strong></p>
             <span class="badge text-bg-{{ order.status_color }} mt-2">{{ order.status_label }}</span>
           </div>
@@ -67,6 +67,12 @@
             <a class="btn btn-outline-dark rounded-pill px-4" href="{{ url_for('auth.mypage') }}">마이페이지로</a>
             <a class="btn btn-dark rounded-pill px-4" href="{{ url_for('main.home') }}">쇼핑 계속하기</a>
           </div>
+          {% if cancel_token %}
+          <form action="{{ url_for('main.cancel_payment', order_id=order.id) }}" method="post" class="text-center mt-3" onsubmit="return confirm('결제 금액 전체를 취소하시겠습니까?')">
+            <input type="hidden" name="csrf_token" value="{{ cancel_token }}">
+            <button type="submit" class="btn btn-outline-danger rounded-pill px-4">전체 결제 취소</button>
+          </form>
+          {% endif %}
         </div>
       </section>
     </main>

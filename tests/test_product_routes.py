@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import requests
+from postgrest.exceptions import APIError
 
 from app import create_app
 class FakeSupabaseQuery:
@@ -77,8 +78,20 @@ class FakeSupabaseQuery:
         self.client.operation_log.append((operation, self.table_name))
 
         if self.table_name == "carts" and self.inserted_data is not None:
+            carts = self.client.tables.setdefault("carts", [])
+            if any(
+                row["profile_id"] == self.inserted_data["profile_id"]
+                and row["option_id"] == self.inserted_data["option_id"]
+                for row in carts
+            ):
+                raise APIError({
+                    "message": 'duplicate key value violates unique constraint "unique_cart_item"',
+                    "code": "23505", "details": None, "hint": None,
+                })
             self.client.inserted_cart_items.append(self.inserted_data)
-            return SimpleNamespace(data=[self.inserted_data])
+            inserted = {"id": f"cart-{len(carts) + 1}", **self.inserted_data}
+            carts.append(inserted)
+            return SimpleNamespace(data=[inserted])
 
         if self.inserted_data is not None:
             requested_rows = (
@@ -1071,7 +1084,7 @@ class ProductRoutesTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(callback.status_code, 503)
-        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(failed.status_code, 200)
         self.assertNotIn("orders", self.supabase.insert_payloads)
         approve_payment.assert_not_called()
 
@@ -1496,6 +1509,261 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertEqual(self.options[1]["stock"], 3)
         approve_payment.assert_called_once()
 
+    def test_payment_fail_displays_message_escaped_and_has_default(self):
+        response = self.client.get(
+            "/payment/fail", query_string={"message": "<script>alert(1)</script>"}
+        )
+        cancelled = self.client.get(
+            "/payment/fail", query_string={"code": "PAY_PROCESS_CANCELED"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"&lt;script&gt;alert(1)&lt;/script&gt;", response.data)
+        self.assertNotIn(b"<script>alert(1)</script>", response.data)
+        self.assertIn("결제가 취소되었습니다".encode(), cancelled.data)
+
+    def _paid_order_for_cancel(self):
+        order = {
+            "id": "order-1",
+            "profile_id": "user-123",
+            "order_number": "VF-ORDER-1",
+            "status": "paid",
+            "total_amount": 22900,
+            "shipping_fee": 3000,
+            "payment_key": "payment-key",
+            "shipping_address": "서울시 강남구",
+        }
+        self.supabase.tables["orders"] = [order]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+            browser_session["payment_cancel_csrf"] = "test-csrf-token"
+        return order
+
+    def _toss_payment_for_cancel(self, status="DONE"):
+        return {
+            "paymentKey": "payment-key",
+            "orderId": "VF-ORDER-1",
+            "currency": "KRW",
+            "totalAmount": 22900,
+            "balanceAmount": 0 if status == "CANCELED" else 22900,
+            "status": status,
+            "cancels": (
+                [{"cancelStatus": "DONE", "cancelAmount": 22900}]
+                if status == "CANCELED" else None
+            ),
+        }
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_paid_order_page_shows_csrf_protected_cancel_form(self):
+        order = self._paid_order_for_cancel()
+        self.supabase.tables["order_items"] = [{
+            "order_id": "order-1", "product_name": "상품", "color": "블랙",
+            "size": "M", "price": 19900, "quantity": 1,
+        }]
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            paid = self.client.get("/order/complete/order-1")
+            order["status"] = "cancelled"
+            cancelled = self.client.get("/order/complete/order-1")
+        self.assertIn(b'action="/payment/cancel/order-1"', paid.data)
+        self.assertIn(b'name="csrf_token" value="test-csrf-token"', paid.data)
+        self.assertNotIn(b"payment-key", paid.data)
+        self.assertNotIn(b'action="/payment/cancel/order-1"', cancelled.data)
+        self.assertIn("주문이 취소되었습니다".encode(), cancelled.data)
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_cancel_requires_login_csrf_owner_and_paid_order(self):
+        anonymous = self.client.post("/payment/cancel/order-1")
+        order = self._paid_order_for_cancel()
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch("app.routes.main._get_toss_payment") as get_payment, patch(
+            "app.routes.main._trusted_supabase_client"
+        ) as trusted:
+            missing_token = self.client.post("/payment/cancel/order-1")
+            partial = self.client.post(
+                "/payment/cancel/order-1",
+                data={"csrf_token": "test-csrf-token", "cancelAmount": "1000"},
+            )
+            order["profile_id"] = "other-user"
+            foreign = self.client.post(
+                "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+            )
+            order["profile_id"] = "user-123"
+            order["status"] = "pending"
+            pending = self.client.post(
+                "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+            )
+        self.assertEqual(anonymous.status_code, 302)
+        self.assertEqual(missing_token.status_code, 403)
+        self.assertEqual(partial.status_code, 403)
+        self.assertEqual(foreign.status_code, 404)
+        self.assertEqual(pending.status_code, 409)
+        get_payment.assert_not_called()
+        trusted.assert_not_called()
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_cancel_calls_rpc_only_after_confirmed_full_cancellation(self):
+        self._paid_order_for_cancel()
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client", return_value=self.supabase,
+        ), patch.object(
+            self.supabase, "rpc", create=True,
+            return_value=SimpleNamespace(execute=lambda: SimpleNamespace(data="applied")),
+        ) as rpc, patch(
+            "app.routes.main._get_toss_payment",
+            return_value=self._toss_payment_for_cancel(),
+        ), patch(
+            "app.routes.main._cancel_toss_payment",
+            return_value=self._toss_payment_for_cancel("CANCELED"),
+        ) as cancel:
+            response = self.client.post(
+                "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/order/complete/order-1")
+        cancel.assert_called_once_with("payment-key", "VF-ORDER-1", "test_sk_example")
+        rpc.assert_called_once_with("cancel_payment", {
+            "p_order_id": "order-1",
+            "p_profile_id": "user-123",
+            "p_payment_key": "payment-key",
+        })
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_cancel_reconciles_verified_cancellation_without_repeating_toss_request(self):
+        self._paid_order_for_cancel()
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client", return_value=self.supabase,
+        ), patch.object(
+            self.supabase, "rpc", create=True,
+            return_value=SimpleNamespace(execute=lambda: SimpleNamespace(data="already_applied")),
+        ) as rpc, patch(
+            "app.routes.main._get_toss_payment",
+            return_value=self._toss_payment_for_cancel("CANCELED"),
+        ), patch("app.routes.main._cancel_toss_payment") as cancel:
+            response = self.client.post(
+                "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+            )
+        self.assertEqual(response.status_code, 302)
+        cancel.assert_not_called()
+        rpc.assert_called_once()
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_cancel_rejects_partial_or_mismatched_toss_payments(self):
+        self._paid_order_for_cancel()
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client", return_value=self.supabase,
+        ), patch.object(self.supabase, "rpc", create=True) as rpc, patch(
+            "app.routes.main._get_toss_payment"
+        ) as get_payment, patch("app.routes.main._cancel_toss_payment") as cancel:
+            for change in (
+                {"balanceAmount": 10000},
+                {"paymentKey": "wrong-key"},
+                {"status": "PARTIAL_CANCELED"},
+                {"currency": "USD"},
+            ):
+                get_payment.return_value = {**self._toss_payment_for_cancel(), **change}
+                response = self.client.post(
+                    "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+                )
+                self.assertEqual(response.status_code, 409)
+            get_payment.side_effect = requests.Timeout("timeout")
+            unavailable = self.client.post(
+                "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+            )
+            self.assertEqual(unavailable.status_code, 502)
+        rpc.assert_not_called()
+        cancel.assert_not_called()
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_cancel_rpc_error_or_ambiguous_toss_result_never_reports_success(self):
+        self._paid_order_for_cancel()
+        rpc_result = SimpleNamespace(execute=Mock(side_effect=[
+            RuntimeError("RPC 오류"), SimpleNamespace(data="unexpected"),
+        ]))
+        incomplete = self._toss_payment_for_cancel("CANCELED")
+        incomplete["cancels"] = [
+            {"cancelStatus": "DONE", "cancelAmount": 10000},
+            {"cancelStatus": "DONE", "cancelAmount": 12900},
+        ]
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._trusted_supabase_client", return_value=self.supabase,
+        ), patch.object(
+            self.supabase, "rpc", create=True, return_value=rpc_result
+        ) as rpc, patch(
+            "app.routes.main._get_toss_payment", return_value=self._toss_payment_for_cancel(),
+        ), patch(
+            "app.routes.main._cancel_toss_payment",
+            side_effect=[
+                incomplete, requests.Timeout("timeout"),
+                self._toss_payment_for_cancel("CANCELED"),
+                self._toss_payment_for_cancel("CANCELED"),
+            ],
+        ):
+            responses = [
+                self.client.post(
+                    "/payment/cancel/order-1", data={"csrf_token": "test-csrf-token"}
+                )
+                for _ in range(4)
+            ]
+        self.assertEqual([response.status_code for response in responses], [409, 502, 502, 502])
+        self.assertIn("복구".encode(), responses[2].data)
+        self.assertEqual(rpc.call_count, 2)
+
+    def test_toss_cancel_request_uses_full_amount_and_idempotency_key(self):
+        from app.routes.main import _cancel_toss_payment
+
+        payload = self._toss_payment_for_cancel("CANCELED")
+        response = SimpleNamespace(json=lambda: payload, raise_for_status=lambda: None)
+        with patch("app.routes.main.requests.post", return_value=response) as post:
+            result = _cancel_toss_payment("payment/key", "VF-ORDER-1", "test_sk_example")
+        self.assertEqual(result, payload)
+        post.assert_called_once_with(
+            "https://api.tosspayments.com/v1/payments/payment%2Fkey/cancel",
+            auth=("test_sk_example", ""),
+            headers={"Idempotency-Key": "cancel-VF-ORDER-1"},
+            json={"cancelReason": "주문 취소 요청"},
+            timeout=10,
+        )
+
     def test_add_to_cart_uses_authenticated_client_and_validates_stock(self):
         with self.client.session_transaction() as browser_session:
             browser_session["user_id"] = "user-123"
@@ -1547,11 +1815,59 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertIn("notice=stock_insufficient", response.headers["Location"])
         self.assertEqual(self.supabase.inserted_cart_items, [])
 
-    def test_cart_add_json_uses_option_product_and_upserts_quantity(self):
+    def test_add_to_cart_accumulates_existing_item_without_duplicate(self):
+        self.supabase.tables["carts"] = [{
+            "id": "cart-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 1,
+        }]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            response = self.client.post(
+                f"/products/{self.product_id}/cart",
+                data={"option_id": "option-red-m", "quantity": "2"},
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("notice=cart_added", response.headers["Location"])
+        self.assertEqual(len(self.supabase.tables["carts"]), 1)
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 3)
+
+    def test_add_to_cart_rejects_accumulated_quantity_above_stock(self):
+        self.supabase.tables["carts"] = [{
+            "id": "cart-1",
+            "profile_id": "user-123",
+            "product_id": self.product_id,
+            "option_id": "option-red-m",
+            "quantity": 2,
+        }]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            response = self.client.post(
+                f"/products/{self.product_id}/cart",
+                data={"option_id": "option-red-m", "quantity": "2"},
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("notice=stock_insufficient", response.headers["Location"])
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 2)
+
+    def test_cart_add_json_uses_option_product_and_accumulates_quantity(self):
         with self.client.session_transaction() as browser_session:
             browser_session["user_id"] = "user-123"
         self.supabase.tables["carts"] = [
             {
+                "id": "cart-1",
                 "profile_id": "user-123",
                 "product_id": "old-product-id",
                 "option_id": "option-red-m",
@@ -1576,21 +1892,92 @@ class ProductRoutesTestCase(unittest.TestCase):
             response.get_json(),
             {"success": True, "message": "장바구니에 담겼습니다"},
         )
-        self.assertEqual(
-            self.supabase.upserted_cart_items,
-            [
-                (
-                    {
-                        "profile_id": "user-123",
-                        "product_id": self.product_id,
-                        "option_id": "option-red-m",
-                        "quantity": 3,
-                    },
-                    {"on_conflict": "profile_id,option_id"},
-                )
-            ],
-        )
+        self.assertEqual(self.supabase.tables["carts"][0]["product_id"], self.product_id)
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 3)
         authenticated_client.assert_called_once()
+
+    def test_add_to_cart_retries_concurrent_insert(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        original_execute = FakeSupabaseQuery.execute
+        raced = False
+
+        def execute_with_race(query):
+            nonlocal raced
+            if query.table_name == "carts" and query.inserted_data and not raced:
+                raced = True
+                self.supabase.tables["carts"] = [{
+                    "id": "cart-1", "profile_id": "user-123",
+                    "product_id": self.product_id, "option_id": "option-red-m",
+                    "quantity": 1,
+                }]
+            return original_execute(query)
+
+        with patch.object(FakeSupabaseQuery, "execute", execute_with_race), patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            response = self.client.post(
+                f"/products/{self.product_id}/cart",
+                data={"option_id": "option-red-m", "quantity": "2"},
+            )
+        self.assertTrue(raced)
+        self.assertIn("notice=cart_added", response.headers["Location"])
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 3)
+
+    def test_cart_add_rechecks_stock_after_concurrent_update(self):
+        self.supabase.tables["carts"] = [{
+            "id": "cart-1", "profile_id": "user-123",
+            "product_id": self.product_id, "option_id": "option-red-m", "quantity": 1,
+        }]
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        original_execute = FakeSupabaseQuery.execute
+        raced = False
+
+        def execute_with_race(query):
+            nonlocal raced
+            if query.table_name == "carts" and query.updated_data and not raced:
+                raced = True
+                self.supabase.tables["carts"][0]["quantity"] = 2
+            return original_execute(query)
+
+        with patch.object(FakeSupabaseQuery, "execute", execute_with_race), patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/cart/add", json={"option_id": "option-red-m", "quantity": 2},
+            )
+        self.assertTrue(raced)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.supabase.tables["carts"][0]["quantity"], 2)
+
+    def test_cart_add_reports_database_error_without_success(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        original_execute = FakeSupabaseQuery.execute
+
+        def execute_with_error(query):
+            if query.table_name == "carts" and query.inserted_data:
+                raise APIError({
+                    "message": "permission denied", "code": "42501",
+                    "details": None, "hint": None,
+                })
+            return original_execute(query)
+
+        with patch.object(FakeSupabaseQuery, "execute", execute_with_error), patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ):
+            response = self.client.post(
+                "/cart/add", json={"option_id": "option-red-m", "quantity": 1},
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.get_json()["success"])
 
     def test_cart_add_rejects_accumulated_quantity_over_stock_without_writing(self):
         with self.client.session_transaction() as browser_session:
