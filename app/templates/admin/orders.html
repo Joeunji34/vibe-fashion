@@ -23,6 +23,46 @@
             <div class="card-header bg-white border-0 pt-4 px-4">
               <h2 class="h5 mb-0" id="orders-title">전체 주문</h2>
             </div>
+            <div id="order-status-alert" class="alert alert-danger mx-4 mt-3 mb-0 d-none" role="alert"></div>
+            <div class="card-body border-bottom">
+              <form method="get" action="{{ url_for('main.admin_orders') }}" class="row g-3 align-items-end">
+                <div class="col-12 col-md-4 col-xl-3">
+                  <label for="status" class="form-label">주문 상태</label>
+                  <select class="form-select" id="status" name="status">
+                    <option value="" {% if not status %}selected{% endif %}>전체</option>
+                    {% for status_value in order_statuses %}
+                    <option value="{{ status_value }}" {% if status == status_value %}selected{% endif %}>{{ status_value }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-12 col-md-4 col-xl-3">
+                  <label for="order_number" class="form-label">주문번호</label>
+                  <input
+                    class="form-control"
+                    id="order_number"
+                    name="order_number"
+                    type="search"
+                    value="{{ order_number }}"
+                    placeholder="VF-YYYYMMDD-XXXX"
+                  >
+                </div>
+                <div class="col-12 col-md-4 col-xl-3">
+                  <label for="email" class="form-label">고객 이메일</label>
+                  <input
+                    class="form-control"
+                    id="email"
+                    name="email"
+                    type="search"
+                    value="{{ email }}"
+                    placeholder="고객 이메일 검색"
+                  >
+                </div>
+                <div class="col-12 col-xl-3 d-flex gap-2">
+                  <button class="btn btn-primary" type="submit">검색</button>
+                  <a class="btn btn-outline-secondary" href="{{ url_for('main.admin_orders') }}">초기화</a>
+                </div>
+              </form>
+            </div>
             <div class="card-body p-0">
               <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0">
@@ -37,12 +77,29 @@
                   </thead>
                   <tbody>
                     {% for order in orders %}
-                    <tr>
+                    <tr
+                      class="order-row"
+                      data-detail-url="{{ url_for('main.admin_order_detail', order_id=order.id) }}"
+                      role="link"
+                      tabindex="0"
+                    >
                       <td class="ps-4 fw-medium">{{ order.order_number }}</td>
                       <td class="text-nowrap">{{ order.created_at_display }}</td>
                       <td>{{ order.customer_email or "정보 없음" }}</td>
                       <td class="text-nowrap">{{ order.total_display }}</td>
-                      <td class="pe-4"><span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span></td>
+                      <td class="pe-4">
+                        <div class="d-flex align-items-center gap-2">
+                          <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
+                          {% if order.status in order_status_transitions %}
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-outline-primary order-status-next"
+                            data-status-url="{{ url_for('main.admin_order_status', order_id=order.id) }}"
+                            data-next-status="{{ order_status_transitions[order.status] }}"
+                          >다음 단계로</button>
+                          {% endif %}
+                        </div>
+                      </td>
                     </tr>
                     {% else %}
                     <tr>
@@ -58,5 +115,57 @@
       </div>
     </div>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+      document.querySelectorAll(".order-row").forEach((row) => {
+        const navigateToOrder = () => {
+          window.location.href = row.dataset.detailUrl;
+        };
+        row.addEventListener("click", (event) => {
+          if (!event.target.closest("button, a")) {
+            navigateToOrder();
+          }
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            navigateToOrder();
+          }
+        });
+      });
+
+      document.querySelectorAll(".order-status-next").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const alertBox = document.getElementById("order-status-alert");
+          alertBox.classList.add("d-none");
+          button.disabled = true;
+
+          try {
+            const response = await fetch(button.dataset.statusUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: button.dataset.nextStatus }),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+              throw new Error(result.error || "주문 상태를 변경하지 못했습니다.");
+            }
+
+            const badge = button.parentElement.querySelector(".badge");
+            badge.className = `badge text-bg-${result.status_color}`;
+            badge.textContent = result.status_label;
+            if (result.next_status) {
+              button.dataset.nextStatus = result.next_status;
+              button.disabled = false;
+            } else {
+              button.remove();
+            }
+          } catch (error) {
+            alertBox.textContent = error.message || "주문 상태를 변경하지 못했습니다.";
+            alertBox.classList.remove("d-none");
+            button.disabled = false;
+          }
+        });
+      });
+    </script>
   </body>
 </html>

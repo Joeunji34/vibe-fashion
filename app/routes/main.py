@@ -22,7 +22,7 @@ from flask import (
 from postgrest.exceptions import APIError
 from supabase import create_client
 
-from app.order_status import ORDER_STATUS_BADGES
+from app.order_status import ORDER_STATUS_BADGES, ORDER_STATUS_TRANSITIONS
 from app.order_amounts import order_amounts, won_amount
 from app.routes.auth import (
     admin_required,
@@ -482,22 +482,60 @@ def admin_orders():
     if client is None:
         return redirect(url_for("auth.login", error="session_expired"))
 
-    orders_response = (
-        client.table("orders")
-        .select("profile_id, order_number, total_amount, status, created_at")
-        .order("created_at", desc=True)
-        .execute()
-    )
-    orders = orders_response.data or []
-    profile_ids = list(
-        dict.fromkeys(
-            order["profile_id"]
-            for order in orders
-            if order.get("profile_id")
-        )
-    )
+    status = request.args.get("status", "").strip()
+    if status not in ORDER_STATUS_BADGES:
+        status = ""
+    order_number = request.args.get("order_number", "").strip()
+    email = request.args.get("email", "").strip()
+
     profiles_by_id = {}
-    if profile_ids:
+    matching_profile_ids = None
+    if email:
+        profiles_response = (
+            client.table("profiles")
+            .select("id, email")
+            .ilike("email", f"%{email}%")
+            .execute()
+        )
+        profiles_by_id = {
+            profile["id"]: profile.get("email", "")
+            for profile in profiles_response.data or []
+            if profile.get("id")
+        }
+        matching_profile_ids = list(profiles_by_id)
+
+    orders_query = (
+        client.table("orders")
+        .select("id, profile_id, order_number, total_amount, status, created_at")
+    )
+    if status:
+        orders_query = orders_query.eq("status", status)
+    if order_number:
+        orders_query = orders_query.ilike("order_number", f"%{order_number}%")
+    if matching_profile_ids is not None:
+        if matching_profile_ids:
+            orders_query = orders_query.in_("profile_id", matching_profile_ids)
+            orders_response = (
+                orders_query.order("created_at", desc=True).execute()
+            )
+            orders = orders_response.data or []
+        else:
+            orders = []
+    else:
+        orders_response = orders_query.order("created_at", desc=True).execute()
+        orders = orders_response.data or []
+
+    if matching_profile_ids is None:
+        profile_ids = list(
+            dict.fromkeys(
+                order["profile_id"]
+                for order in orders
+                if order.get("profile_id")
+            )
+        )
+    else:
+        profile_ids = matching_profile_ids
+    if profile_ids and matching_profile_ids is None:
         profiles_response = (
             client.table("profiles")
             .select("id, email")
@@ -526,7 +564,134 @@ def admin_orders():
             order.get("status"), ("상태 확인 중", "secondary")
         )
 
-    return render_template("admin/orders.html", orders=orders)
+    return render_template(
+        "admin/orders.html",
+        orders=orders,
+        status=status,
+        order_number=order_number,
+        email=email,
+        order_statuses=ORDER_STATUS_BADGES,
+        order_status_transitions=ORDER_STATUS_TRANSITIONS,
+    )
+
+
+@main.route("/admin/orders/<order_id>")
+@login_required
+@admin_required
+def admin_order_detail(order_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    order_response = (
+        client.table("orders")
+        .select(
+            "id, profile_id, order_number, status, total_amount, shipping_fee, "
+            "created_at, shipping_address, recipient_name, recipient_phone, "
+            "order_items(product_name, color, size, quantity, price)"
+        )
+        .eq("id", order_id)
+        .limit(1)
+        .execute()
+    )
+    orders = order_response.data or []
+    if not orders:
+        return "주문을 찾을 수 없습니다.", 404
+
+    order = orders[0]
+    profile_response = (
+        client.table("profiles")
+        .select("email, created_at")
+        .eq("id", order.get("profile_id"))
+        .limit(1)
+        .execute()
+    )
+    profiles = profile_response.data or []
+    customer = profiles[0] if profiles else {}
+
+    order["created_at_display"] = (
+        order["created_at"].replace("T", " ")[:16]
+        if isinstance(order.get("created_at"), str)
+        else "정보 없음"
+    )
+    customer["created_at_display"] = (
+        customer["created_at"].replace("T", " ")[:10]
+        if isinstance(customer.get("created_at"), str)
+        else "정보 없음"
+    )
+    order["total_display"] = "{:,}원".format(
+        int(won_amount(order.get("total_amount")))
+    )
+    order["shipping_fee_display"] = "{:,}원".format(
+        int(won_amount(order.get("shipping_fee")))
+    )
+    order["status_label"], order["status_color"] = ORDER_STATUS_BADGES.get(
+        order.get("status"), ("상태 확인 중", "secondary")
+    )
+    for item in order.get("order_items") or []:
+        item["price_display"] = "{:,}원".format(
+            int(won_amount(item.get("price")))
+        )
+
+    return render_template(
+        "admin/order_detail.html",
+        order=order,
+        customer=customer,
+        order_status_transitions=ORDER_STATUS_TRANSITIONS,
+    )
+
+
+@main.route("/admin/orders/<order_id>/status", methods=["POST"])
+@login_required
+@admin_required
+def admin_order_status(order_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return jsonify(error="로그인이 만료되었습니다. 다시 로그인해 주세요."), 401
+
+    payload = request.get_json(silent=True) if request.is_json else None
+    requested_status = payload.get("status") if isinstance(payload, dict) else None
+
+    try:
+        current_order_response = (
+            client.table("orders")
+            .select("status")
+            .eq("id", order_id)
+            .limit(1)
+            .execute()
+        )
+        current_orders = current_order_response.data or []
+        if not current_orders:
+            return jsonify(error="주문을 찾을 수 없습니다."), 404
+
+        current_status = current_orders[0].get("status")
+        if ORDER_STATUS_TRANSITIONS.get(current_status) != requested_status:
+            return jsonify(error="잘못된 상태 변경입니다"), 400
+
+        update_response = (
+            client.table("orders")
+            .update({"status": requested_status})
+            .eq("id", order_id)
+            .eq("status", current_status)
+            .select("status")
+            .execute()
+        )
+    except APIError:
+        current_app.logger.exception("관리자 주문 상태 변경에 실패했습니다.")
+        return jsonify(error="주문 상태를 변경하지 못했습니다. 다시 시도해 주세요."), 500
+
+    updated_orders = update_response.data or []
+    if not updated_orders:
+        return jsonify(error="잘못된 상태 변경입니다"), 400
+
+    updated_status = updated_orders[0]["status"]
+    status_label, status_color = ORDER_STATUS_BADGES[updated_status]
+    return jsonify(
+        status=updated_status,
+        status_label=status_label,
+        status_color=status_color,
+        next_status=ORDER_STATUS_TRANSITIONS.get(updated_status),
+    )
 
 
 @main.route("/admin/products", methods=["GET", "POST"])

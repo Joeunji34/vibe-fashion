@@ -9,6 +9,12 @@ ORDER_STATUS_BADGES = {
     "cancelled": ("주문취소", "danger"),
 }
 
+ORDER_STATUS_TRANSITIONS = {
+    "paid": "preparing",
+    "preparing": "shipped",
+    "shipped": "delivered",
+}
+
 REFUND_STATUS_BADGES = {
     "requested": ("검토중", "refund-status-requested"),
     "approved": ("승인됨", "text-bg-success"),

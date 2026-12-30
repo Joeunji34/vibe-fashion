@@ -42,8 +42,29 @@ class AdminRoutesTestCase(unittest.TestCase):
         client = SimpleNamespace(table=lambda table_name: profile_query)
         return client, profile_query
 
+    def order_status_client(self, current_status, updated_orders=None):
+        client, profile_role_query = self.profile_client("admin")
+        orders_query = unittest.mock.Mock()
+        orders_query.select.return_value = orders_query
+        orders_query.eq.return_value = orders_query
+        orders_query.limit.return_value = orders_query
+        orders_query.update.return_value = orders_query
+        orders_query.execute.side_effect = [
+            SimpleNamespace(data=[{"status": current_status}]),
+            SimpleNamespace(data=updated_orders or []),
+        ]
+        client.table = lambda table_name: (
+            profile_role_query if table_name == "profiles" else orders_query
+        )
+        return client, orders_query
+
     def test_admin_redirects_when_user_id_is_missing(self):
-        for path in ("/admin", "/admin/orders", "/admin/products"):
+        for path in (
+            "/admin",
+            "/admin/orders",
+            "/admin/orders/order-1",
+            "/admin/products",
+        ):
             with self.subTest(path=path):
                 response = self.client.get(path)
 
@@ -166,6 +187,7 @@ class AdminRoutesTestCase(unittest.TestCase):
         orders_query.execute.return_value = SimpleNamespace(
             data=[
                 {
+                    "id": "order-2",
                     "profile_id": "customer-1",
                     "order_number": "VF-ORDER-2",
                     "total_amount": 25000,
@@ -173,6 +195,7 @@ class AdminRoutesTestCase(unittest.TestCase):
                     "created_at": "2026-12-30T12:15:00+00:00",
                 },
                 {
+                    "id": "order-1",
                     "profile_id": "customer-1",
                     "order_number": "VF-ORDER-1",
                     "total_amount": 12000,
@@ -209,11 +232,243 @@ class AdminRoutesTestCase(unittest.TestCase):
         self.assertIn("고객 이메일", page)
         self.assertIn("25,000원", page)
         self.assertIn("배송완료", page)
+        self.assertIn("다음 단계로", page)
+        self.assertIn('data-status-url="/admin/orders/order-1/status"', page)
         self.assertIn("customer@example.com", page)
         self.assertLess(page.index("VF-ORDER-2"), page.index("VF-ORDER-1"))
         self.assertIn('href="/admin/orders"', page)
+        orders_query.select.assert_called_once_with(
+            "id, profile_id, order_number, total_amount, status, created_at"
+        )
         orders_query.order.assert_called_once_with("created_at", desc=True)
         customer_profiles_query.in_.assert_called_once_with("id", ["customer-1"])
+
+    def test_admin_order_detail_displays_order_items_shipping_and_customer(self):
+        client, profile_role_query = self.profile_client("admin")
+        order_query = unittest.mock.Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "id": "order-1",
+                    "profile_id": "customer-1",
+                    "order_number": "VF-ORDER-1",
+                    "status": "paid",
+                    "total_amount": 23000,
+                    "shipping_fee": 3000,
+                    "created_at": "2026-12-30T12:15:00+00:00",
+                    "shipping_address": "(12345) 서울시 중구 1길",
+                    "recipient_name": "홍길동",
+                    "recipient_phone": "010-1234-5678",
+                    "order_items": [
+                        {
+                            "product_name": "데일리 니트",
+                            "color": "블랙",
+                            "size": "M",
+                            "quantity": 2,
+                            "price": 10000,
+                        }
+                    ],
+                }
+            ]
+        )
+        customer_profile_query = unittest.mock.Mock()
+        customer_profile_query.select.return_value = customer_profile_query
+        customer_profile_query.eq.return_value = customer_profile_query
+        customer_profile_query.limit.return_value = customer_profile_query
+        customer_profile_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "email": "customer@example.com",
+                    "created_at": "2026-01-15T08:00:00+00:00",
+                }
+            ]
+        )
+        table_queries = {
+            "orders": iter([order_query]),
+            "profiles": iter([profile_role_query, customer_profile_query]),
+        }
+        client.table = lambda table_name: next(table_queries[table_name])
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.get("/admin/orders/order-1")
+
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        for expected in (
+            "VF-ORDER-1",
+            "데일리 니트",
+            "블랙",
+            "M",
+            ">2<",
+            "10,000원",
+            "홍길동",
+            "010-1234-5678",
+            "(12345) 서울시 중구 1길",
+            "customer@example.com",
+            "2026-01-15",
+            "결제완료",
+            'data-status-url="/admin/orders/order-1/status"',
+            'data-next-status="preparing"',
+        ):
+            self.assertIn(expected, page)
+        self.assertIn(
+            "order_items(product_name, color, size, quantity, price)",
+            order_query.select.call_args.args[0],
+        )
+        order_query.eq.assert_called_once_with("id", "order-1")
+        customer_profile_query.eq.assert_called_once_with("id", "customer-1")
+
+    def test_admin_order_detail_returns_not_found_for_missing_order(self):
+        client, profile_role_query = self.profile_client("admin")
+        order_query = unittest.mock.Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(data=[])
+        client.table = lambda table_name: (
+            profile_role_query if table_name == "profiles" else order_query
+        )
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.get("/admin/orders/missing")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("주문을 찾을 수 없습니다.", response.get_data(as_text=True))
+
+    def test_admin_order_status_advances_allowed_transition(self):
+        client, orders_query = self.order_status_client(
+            "paid", [{"status": "preparing"}]
+        )
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.post(
+                "/admin/orders/order-1/status",
+                json={"status": "preparing"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json,
+            {
+                "status": "preparing",
+                "status_label": "상품준비중",
+                "status_color": "primary",
+                "next_status": "shipped",
+            },
+        )
+        orders_query.update.assert_called_once_with({"status": "preparing"})
+        self.assertEqual(
+            orders_query.eq.call_args_list,
+            [
+                unittest.mock.call("id", "order-1"),
+                unittest.mock.call("id", "order-1"),
+                unittest.mock.call("status", "paid"),
+            ],
+        )
+
+    def test_admin_order_status_rejects_disallowed_transition(self):
+        client, orders_query = self.order_status_client("paid")
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.post(
+                "/admin/orders/order-1/status",
+                json={"status": "shipped"},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["error"], "잘못된 상태 변경입니다")
+        orders_query.update.assert_not_called()
+
+    def test_admin_orders_filters_by_status_order_number_and_email(self):
+        client, profile_role_query = self.profile_client("admin")
+        customer_profiles_query = unittest.mock.Mock()
+        customer_profiles_query.select.return_value = customer_profiles_query
+        customer_profiles_query.ilike.return_value = customer_profiles_query
+        customer_profiles_query.execute.return_value = SimpleNamespace(
+            data=[{"id": "customer-1", "email": "alice@example.com"}]
+        )
+        orders_query = unittest.mock.Mock()
+        orders_query.select.return_value = orders_query
+        orders_query.eq.return_value = orders_query
+        orders_query.ilike.return_value = orders_query
+        orders_query.in_.return_value = orders_query
+        orders_query.order.return_value = orders_query
+        orders_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "profile_id": "customer-1",
+                    "order_number": "VF-20261230-0001",
+                    "total_amount": 25000,
+                    "status": "paid",
+                    "created_at": "2026-12-30T12:15:00+00:00",
+                }
+            ]
+        )
+        table_queries = {
+            "orders": iter([orders_query]),
+            "profiles": iter([profile_role_query, customer_profiles_query]),
+        }
+        client.table = lambda table_name: next(table_queries[table_name])
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.get(
+                "/admin/orders?status=paid"
+                "&order_number=VF-20261230-0001&email=alice%40example.com"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn('option value="paid" selected', page)
+        self.assertIn('value="VF-20261230-0001"', page)
+        self.assertIn('value="alice@example.com"', page)
+        self.assertIn("VF-20261230-0001", page)
+        customer_profiles_query.ilike.assert_called_once_with(
+            "email", "%alice@example.com%"
+        )
+        orders_query.eq.assert_called_once_with("status", "paid")
+        orders_query.ilike.assert_called_once_with(
+            "order_number", "%VF-20261230-0001%"
+        )
+        orders_query.in_.assert_called_once_with("profile_id", ["customer-1"])
+        orders_query.order.assert_called_once_with("created_at", desc=True)
 
     def test_admin_products_displays_all_products_and_summed_option_stock(self):
         client, profile_role_query = self.profile_client("admin")
