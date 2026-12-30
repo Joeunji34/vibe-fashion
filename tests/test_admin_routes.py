@@ -244,6 +244,13 @@ class AdminRoutesTestCase(unittest.TestCase):
         self.assertIn("신규 상품 등록", page)
         self.assertIn("data-image-url=\"https://example.com/jacket.jpg\"", page)
         self.assertIn(">수정</button>", page)
+        self.assertIn(">비활성화</button>", page)
+        self.assertIn(">다시 활성화</button>", page)
+        self.assertIn("이 상품을 비활성화하시겠습니까?", page)
+        self.assertIn(
+            "쇼핑몰 메인/상세 페이지에서 더 이상 보이지 않게 됩니다.",
+            page,
+        )
         products_query.select.assert_called_once_with(
             "id, name, category_id, price, sale_price, description, "
             "thumbnail_url, is_active"
@@ -255,6 +262,100 @@ class AdminRoutesTestCase(unittest.TestCase):
         images_query.select.assert_called_once_with(
             "product_id, image_url, is_representative, sort_order"
         )
+
+    def test_admin_product_toggle_reverses_active_state(self):
+        self.set_session_user()
+
+        for current_is_active in (True, False):
+            with self.subTest(current_is_active=current_is_active):
+                client, profile_role_query = self.profile_client("admin")
+                product_read_query = unittest.mock.Mock()
+                product_read_query.select.return_value = product_read_query
+                product_read_query.eq.return_value = product_read_query
+                product_read_query.limit.return_value = product_read_query
+                product_read_query.execute.return_value = SimpleNamespace(
+                    data=[
+                        {
+                            "id": "product-1",
+                            "is_active": current_is_active,
+                        }
+                    ]
+                )
+                product_update_query = unittest.mock.Mock()
+                product_update_query.update.return_value = product_update_query
+                product_update_query.eq.return_value = product_update_query
+                product_update_query.select.return_value = product_update_query
+                product_update_query.execute.return_value = SimpleNamespace(
+                    data=[
+                        {
+                            "id": "product-1",
+                            "is_active": not current_is_active,
+                        }
+                    ]
+                )
+                product_queries = iter(
+                    [product_read_query, product_update_query]
+                )
+                client.table = lambda table_name: (
+                    profile_role_query
+                    if table_name == "profiles"
+                    else next(product_queries)
+                )
+
+                with patch(
+                    "app.routes.auth.get_authenticated_supabase_client",
+                    return_value=client,
+                ), patch(
+                    "app.routes.main.get_authenticated_supabase_client",
+                    return_value=client,
+                ):
+                    response = self.client.post(
+                        "/admin/products/product-1/toggle",
+                        headers={"Accept": "application/json"},
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.json["product"]["is_active"],
+                    not current_is_active,
+                )
+                product_read_query.select.assert_called_once_with(
+                    "id, is_active"
+                )
+                product_update_query.update.assert_called_once_with(
+                    {"is_active": not current_is_active}
+                )
+                product_update_query.eq.assert_called_once_with(
+                    "id", "product-1"
+                )
+
+    def test_admin_product_toggle_returns_not_found_without_updating(self):
+        client, profile_role_query = self.profile_client("admin")
+        product_query = unittest.mock.Mock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value = SimpleNamespace(data=[])
+        client.table = lambda table_name: (
+            profile_role_query if table_name == "profiles" else product_query
+        )
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.post(
+                "/admin/products/missing/toggle",
+                headers={"Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("error", response.json)
+        product_query.update.assert_not_called()
 
     def test_admin_product_create_saves_product_and_representative_image(self):
         client, profile_role_query = self.profile_client("admin")

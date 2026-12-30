@@ -797,6 +797,42 @@ def admin_product_update(product_id):
     return jsonify(product=product)
 
 
+@main.route("/admin/products/<product_id>/toggle", methods=["POST"])
+@login_required
+@admin_required
+def admin_product_toggle(product_id):
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return jsonify(error="로그인이 만료되었습니다. 다시 로그인해 주세요."), 401
+
+    try:
+        current_product_response = (
+            client.table("products")
+            .select("id, is_active")
+            .eq("id", product_id)
+            .limit(1)
+            .execute()
+        )
+        current_products = current_product_response.data or []
+        if not current_products:
+            return jsonify(error="수정할 상품을 찾을 수 없습니다."), 404
+
+        updated_products = (
+            client.table("products")
+            .update({"is_active": not current_products[0]["is_active"]})
+            .eq("id", product_id)
+            .select("id, is_active")
+            .execute()
+        ).data or []
+        if not updated_products:
+            return jsonify(error="수정할 상품을 찾을 수 없습니다."), 404
+    except APIError:
+        current_app.logger.exception("관리자 상품 활성 상태 변경에 실패했습니다.")
+        return jsonify(error="상품 상태를 변경하지 못했습니다. 다시 시도해 주세요."), 500
+
+    return jsonify(product=updated_products[0])
+
+
 @main.route("/products")
 def product_list():
     products = (
