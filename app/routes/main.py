@@ -3,6 +3,8 @@ import os
 import re
 import secrets
 import uuid
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -22,7 +24,11 @@ from supabase import create_client
 
 from app.order_status import ORDER_STATUS_BADGES
 from app.order_amounts import order_amounts, won_amount
-from app.routes.auth import get_authenticated_supabase_client, login_required
+from app.routes.auth import (
+    admin_required,
+    get_authenticated_supabase_client,
+    login_required,
+)
 from app.supabase_clients import get_trusted_supabase_client as _trusted_supabase_client
 
 main = Blueprint("main", __name__)
@@ -146,6 +152,27 @@ def _get_toss_payment(payment_key, secret_key):
     return payment
 
 
+def _get_toss_payment_by_order_id(order_number, secret_key):
+    response = requests.get(
+        "https://api.tosspayments.com/v1/payments/orders/"
+        + quote(order_number, safe=""),
+        auth=(secret_key, ""),
+        timeout=10,
+    )
+    if response.status_code == 404:
+        error = response.json()
+        if isinstance(error, dict) and error.get("code") == "NOT_FOUND_PAYMENT":
+            return None
+    response.raise_for_status()
+    try:
+        payment = response.json()
+    except ValueError:
+        raise ValueError("토스 결제 조회 응답이 올바르지 않습니다.") from None
+    if not isinstance(payment, dict):
+        raise ValueError("토스 결제 조회 응답이 올바르지 않습니다.")
+    return payment
+
+
 def _cancel_toss_payment(payment_key, order_number, secret_key):
     response = requests.post(
         "https://api.tosspayments.com/v1/payments/"
@@ -206,6 +233,49 @@ def _unit_price(product, option):
         product["price"] if product["sale_price"] is None else product["sale_price"]
     )
     return base_price + (option.get("additional_price") or 0)
+
+
+def _validate_order_items_current(client, items):
+    subtotal = 0
+    stock_requirements = {}
+    for item in items:
+        quantity = item["quantity"]
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return None, "주문 수량을 확인할 수 없습니다."
+
+        product_response = (
+            client.table("products")
+            .select("price, sale_price")
+            .eq("id", item["product_id"])
+            .limit(1)
+            .execute()
+        )
+        option_response = (
+            client.table("product_options")
+            .select("id, product_id, stock, additional_price")
+            .eq("id", item["option_id"])
+            .eq("product_id", item["product_id"])
+            .limit(1)
+            .execute()
+        )
+        if not product_response.data or not option_response.data:
+            return None, "주문 상품 또는 옵션을 확인할 수 없습니다."
+
+        product = product_response.data[0]
+        option = option_response.data[0]
+        unit_price = _unit_price(product, option)
+        if item["price"] != unit_price:
+            return None, "상품 가격이 변경되었습니다. 장바구니에서 다시 주문해 주세요."
+        stock_requirements.setdefault(
+            option["id"], {"stock": option["stock"], "quantity": 0}
+        )
+        stock_requirements[option["id"]]["quantity"] += quantity
+        subtotal += unit_price * quantity
+
+    for requirement in stock_requirements.values():
+        if requirement["quantity"] > requirement["stock"]:
+            return None, f"재고가 부족합니다(현재 {requirement['stock']}개)"
+    return subtotal, None
 
 
 def _product_for_display(product):
@@ -289,6 +359,119 @@ def home():
         _product_for_display(product) for product in (response.data or [])[:4]
     ]
     return render_template("index.html", products=products)
+
+
+@main.route("/admin")
+@login_required
+@admin_required
+def admin():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    today = date.today()
+    today_start = datetime.combine(today, time.min).isoformat()
+    tomorrow_start = datetime.combine(
+        today + timedelta(days=1), time.min
+    ).isoformat()
+
+    today_orders_count = (
+        client.table("orders")
+        .select("id", count="exact", head=True)
+        .gte("created_at", today_start)
+        .lt("created_at", tomorrow_start)
+        .neq("status", "cancelled")
+        .execute()
+    ).count
+    if today_orders_count is None:
+        raise RuntimeError("오늘 주문 건수를 조회하지 못했습니다.")
+
+    today_revenue_orders = (
+        client.table("orders")
+        .select("total_amount")
+        .gte("created_at", today_start)
+        .lt("created_at", tomorrow_start)
+        .in_("status", ["paid", "preparing", "shipped", "delivered"])
+        .execute()
+    )
+    today_revenue = sum(
+        (
+            won_amount(order["total_amount"])
+            for order in today_revenue_orders.data or []
+        ),
+        Decimal(0),
+    )
+
+    requested_refunds_count = (
+        client.table("refunds")
+        .select("id", count="exact", head=True)
+        .eq("status", "requested")
+        .execute()
+    ).count
+    if requested_refunds_count is None:
+        raise RuntimeError("처리 대기 환불 건수를 조회하지 못했습니다.")
+
+    profiles_count = (
+        client.table("profiles")
+        .select("id", count="exact", head=True)
+        .execute()
+    ).count
+    if profiles_count is None:
+        raise RuntimeError("전체 회원 수를 조회하지 못했습니다.")
+
+    recent_orders_response = (
+        client.table("orders")
+        .select("profile_id, order_number, total_amount, status, created_at")
+        .order("created_at", desc=True)
+        .limit(5)
+        .execute()
+    )
+    recent_orders = recent_orders_response.data or []
+    profile_ids = list(
+        dict.fromkeys(
+            order["profile_id"]
+            for order in recent_orders
+            if order.get("profile_id")
+        )
+    )
+    profiles_by_id = {}
+    if profile_ids:
+        recent_profiles_response = (
+            client.table("profiles")
+            .select("id, email")
+            .in_("id", profile_ids)
+            .execute()
+        )
+        profiles_by_id = {
+            profile["id"]: profile.get("email", "")
+            for profile in recent_profiles_response.data or []
+        }
+
+    for order in recent_orders:
+        order["customer_email"] = profiles_by_id.get(
+            order.get("profile_id"), ""
+        )
+        order["total_display"] = "{:,}원".format(
+            int(won_amount(order["total_amount"]))
+        )
+        created_at = order.get("created_at")
+        order["created_at_display"] = (
+            created_at.replace("T", " ")[:16]
+            if isinstance(created_at, str)
+            else ""
+        )
+        order["status_label"], order["status_color"] = ORDER_STATUS_BADGES.get(
+            order.get("status"), ("상태 확인 중", "secondary")
+        )
+
+    return render_template(
+        "admin/dashboard.html",
+        today_orders_count=today_orders_count,
+        today_revenue_display="{:,}원".format(int(today_revenue)),
+        requested_refunds_count=requested_refunds_count,
+        profiles_count=profiles_count,
+        recent_orders=recent_orders,
+    )
 
 
 @main.route("/products")
@@ -693,55 +876,11 @@ def create_order():
         if len(order_items_response.data or []) != len(order_items):
             return order_failure("주문 상품을 확인할 수 없습니다.", 409)
 
-        subtotal = 0
-        stock_requirements = {}
-        for order_item in order_items_response.data:
-            quantity = order_item["quantity"]
-            if (
-                isinstance(quantity, bool)
-                or not isinstance(quantity, int)
-                or quantity < 1
-            ):
-                return order_failure("주문 수량을 확인할 수 없습니다.", 409)
-
-            product_response = (
-                client.table("products")
-                .select("price, sale_price")
-                .eq("id", order_item["product_id"])
-                .limit(1)
-                .execute()
-            )
-            option_response = (
-                client.table("product_options")
-                .select("id, product_id, stock, additional_price")
-                .eq("id", order_item["option_id"])
-                .eq("product_id", order_item["product_id"])
-                .limit(1)
-                .execute()
-            )
-            if not product_response.data or not option_response.data:
-                return order_failure("주문 상품 또는 옵션을 확인할 수 없습니다.", 409)
-
-            product = product_response.data[0]
-            option = option_response.data[0]
-            if order_item["price"] != _unit_price(product, option):
-                return order_failure(
-                    "상품 가격이 변경되었습니다. 장바구니에서 다시 주문해 주세요.",
-                    409,
-                )
-            stock_requirements.setdefault(
-                option["id"],
-                {"stock": option["stock"], "quantity": 0},
-            )
-            stock_requirements[option["id"]]["quantity"] += quantity
-            subtotal += _unit_price(product, option) * quantity
-
-        for stock_requirement in stock_requirements.values():
-            if stock_requirement["quantity"] > stock_requirement["stock"]:
-                return order_failure(
-                    f"재고가 부족합니다(현재 {stock_requirement['stock']}개)",
-                    409,
-                )
+        subtotal, validation_error = _validate_order_items_current(
+            client, order_items_response.data
+        )
+        if validation_error:
+            return order_failure(validation_error, 409)
 
         shipping_fee = 3000 if subtotal < 50000 else 0
         try:
@@ -813,7 +952,7 @@ def toss_payment_checkout(order_id):
         ), 409
     items_response = (
         client.table("order_items")
-        .select("product_name, quantity, price")
+        .select("product_id, option_id, product_name, quantity, price")
         .eq("order_id", order_id)
         .execute()
     )
@@ -824,11 +963,49 @@ def toss_payment_checkout(order_id):
             message="주문 상품을 확인할 수 없어 결제를 진행할 수 없습니다.",
         ), 409
     amounts = order_amounts(order, items)
-    if amounts is None or amounts[2] != won_amount(order["total_amount"]):
+    if amounts is None:
         return render_template(
             "product_error.html",
-            message="주문 금액을 확인할 수 없습니다. 장바구니에서 새로 주문해 주세요.",
+            message="주문 금액을 확인할 수 없습니다. 관리자에게 문의해 주세요.",
         ), 409
+    if amounts[2] != won_amount(order["total_amount"]):
+        return render_template(
+            "product_error.html",
+            message="이전 방식으로 저장된 주문입니다. 기존 결제 여부를 확인한 뒤 장바구니에서 새로 주문해 주세요.",
+        ), 409
+    if amounts[2] == 0:
+        return _render_payment_page(order, items)
+    order_number = order.get("order_number")
+    secret_key = _toss_payment_keys()[1]
+    if not isinstance(order_number, str) or not order_number or not secret_key:
+        current_app.logger.error("결제 조회에 필요한 주문 또는 서버 설정이 없습니다.")
+        return render_template(
+            "product_error.html",
+            message="결제 정보를 확인할 수 없습니다. 관리자에게 문의해 주세요.",
+        ), 503
+    try:
+        previous_payment = _get_toss_payment_by_order_id(order_number, secret_key)
+    except (requests.RequestException, ValueError):
+        current_app.logger.error("토스 결제 조회 및 복구 확인 필요: order=%s", order_number)
+        return render_template(
+            "product_error.html",
+            message="결제 상태를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.",
+        ), 502
+    if previous_payment is not None:
+        current_app.logger.error("기존 토스 결제 확인 및 복구 필요: order=%s", order_number)
+        return render_template(
+            "product_error.html",
+            message="기존 결제 내역이 있습니다. 다시 결제하지 말고 관리자에게 확인을 요청해 주세요.",
+        ), 409
+    try:
+        _, validation_error = _validate_order_items_current(client, items)
+    except (APIError, httpx.HTTPError):
+        current_app.logger.exception("결제 전 주문 상품 확인에 실패했습니다.")
+        return render_template(
+            "product_error.html", message="주문 상품을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."
+        ), 502
+    if validation_error:
+        return render_template("product_error.html", message=validation_error), 409
     return _render_payment_page(order, items)
 
 

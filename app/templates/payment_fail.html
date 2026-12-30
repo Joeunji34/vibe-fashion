@@ -7,15 +7,37 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
   </head>
-  <body>
-    <main class="container py-5">
-      <section class="card border-0 shadow-sm mx-auto" style="max-width: 720px">
-        <div class="card-body p-4 p-md-5 text-center">
-          <h1 class="h3 mb-3">결제 실패 또는 취소</h1>
-          <div class="alert alert-warning" role="alert">{{ message }}</div>
-          <a class="btn btn-dark rounded-pill px-4" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+  <body class="error-page">
+    <header class="site-header">
+      <nav class="navbar container py-3" aria-label="주요 메뉴">
+        <a class="navbar-brand brand-mark" href="{{ url_for('main.home') }}">VIBE<span>-</span>FASHION</a>
+        <a class="btn btn-outline-dark btn-sm rounded-pill px-3" href="{{ url_for('main.cart') }}">장바구니</a>
+      </nav>
+    </header>
+
+    <main class="error-main container">
+      <section class="error-card card border-0 mx-auto text-center" aria-labelledby="error-title">
+        <div class="error-art error-art-payment mx-auto mb-4" aria-hidden="true">
+          <span class="error-art-orbit"></span>
+          <span class="error-art-mark">!</span>
+          <span class="error-art-label">PAYMENT CHECK</span>
+        </div>
+        <p class="eyebrow mb-2">ONE MORE TRY</p>
+        <h1 class="error-title" id="error-title">결제가 완료되지 않았어요</h1>
+        <p class="error-message mb-4" role="status">{{ message }}</p>
+        <p class="error-hint mb-4">주문 상태를 확인한 뒤 다시 시도해 주세요.</p>
+        <div class="d-flex flex-column flex-sm-row justify-content-center gap-2">
+          <a class="btn btn-dark rounded-pill px-4 py-2" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+          <a class="btn btn-outline-dark rounded-pill px-4 py-2" href="{{ url_for('main.product_list') }}">쇼핑 계속하기</a>
         </div>
       </section>
     </main>
+
+    <footer class="site-footer">
+      <div class="container d-flex flex-column flex-md-row justify-content-between gap-2">
+        <a class="brand-mark footer-brand" href="{{ url_for('main.home') }}">VIBE<span>-</span>FASHION</a>
+        <p class="mb-0">나만의 무드를 입다. © VIBE-FASHION</p>
+      </div>
+    </footer>
   </body>
 </html>

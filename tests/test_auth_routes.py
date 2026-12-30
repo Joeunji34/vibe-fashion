@@ -672,6 +672,30 @@ class AuthRoutesTestCase(unittest.TestCase):
                     "shipping_fee": 3000,
                     "created_at": "2026-12-27T10:30:00+00:00",
                 },
+                {
+                    "id": "order-4",
+                    "order_number": "VF-ORDER-4",
+                    "status": "cancelled",
+                    "total_amount": 0,
+                    "shipping_fee": 0,
+                    "created_at": "2026-12-26T10:30:00+00:00",
+                },
+                {
+                    "id": "order-5",
+                    "order_number": "VF-ORDER-5",
+                    "status": "pending",
+                    "total_amount": 19900,
+                    "shipping_fee": 3000,
+                    "created_at": "2026-12-25T10:30:00+00:00",
+                },
+                {
+                    "id": "order-6",
+                    "order_number": "VF-ORDER-6",
+                    "status": "pending",
+                    "total_amount": 0,
+                    "shipping_fee": 0,
+                    "created_at": "2026-12-24T10:30:00+00:00",
+                },
             ]
         )
         order_items_query = unittest.mock.Mock()
@@ -688,12 +712,28 @@ class AuthRoutesTestCase(unittest.TestCase):
                     "price": 19900,
                 },
                 {
+                    "order_id": "order-2",
+                    "product_name": "결제대기 상품",
+                    "color": "블랙",
+                    "size": "M",
+                    "quantity": 1,
+                    "price": 9000,
+                },
+                {
                     "order_id": "order-3",
                     "product_name": "배송 완료 상품",
                     "color": "베이지",
                     "size": "M",
                     "quantity": 1,
                     "price": 20000,
+                },
+                {
+                    "order_id": "order-5",
+                    "product_name": "이전 방식 주문 상품",
+                    "color": "베이지",
+                    "size": "M",
+                    "quantity": 1,
+                    "price": 19900,
                 },
             ]
         )
@@ -754,6 +794,23 @@ class AuthRoutesTestCase(unittest.TestCase):
         self.assertIn("결제완료".encode(), response.data)
         self.assertIn("결제대기".encode(), response.data)
         self.assertIn("배송완료".encode(), response.data)
+        self.assertIn(
+            '<span class="badge text-bg-danger" data-order-status="cancelled">주문취소</span>'.encode(),
+            response.data,
+        )
+        self.assertIn(
+            '<span class="badge text-bg-secondary" data-order-status="pending">결제대기</span>'.encode(),
+            response.data,
+        )
+        self.assertIn(b'href="/payment/checkout/order-2"', response.data)
+        self.assertNotIn(b'href="/payment/checkout/order-1"', response.data)
+        self.assertNotIn(b'href="/payment/checkout/order-3"', response.data)
+        self.assertNotIn(b'href="/payment/checkout/order-4"', response.data)
+        self.assertNotIn(b'href="/payment/checkout/order-5"', response.data)
+        self.assertNotIn(b'href="/payment/checkout/order-6"', response.data)
+        self.assertIn("이전 방식으로 저장된 주문입니다.".encode(), response.data)
+        self.assertIn(b'href="/cart">', response.data)
+        self.assertIn("이 주문은 결제를 진행할 수 없습니다.".encode(), response.data)
         self.assertIn("42,800원".encode(), response.data)
         self.assertIn("23,000원".encode(), response.data)
         self.assertIn("금액 확인 필요".encode(), response.data)
@@ -773,7 +830,7 @@ class AuthRoutesTestCase(unittest.TestCase):
         orders_query.order.assert_called_once_with("created_at", desc=True)
         order_items_query.in_.assert_called_once_with(
             "order_id",
-            ["order-1", "order-2", "order-3"],
+            ["order-1", "order-2", "order-3", "order-4", "order-5", "order-6"],
         )
         refunds_query.eq.assert_called_once_with("profile_id", "user-123")
         refunds_query.order.assert_called_once_with("created_at", desc=True)

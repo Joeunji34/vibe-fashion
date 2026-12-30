@@ -6,7 +6,7 @@ ORDER_STATUS_BADGES = {
     "delivered": ("배송완료", "success"),
     "refund_requested": ("환불신청 검토중", "warning"),
     "refunded": ("환불완료", "warning"),
-    "cancelled": ("주문취소", "secondary"),
+    "cancelled": ("주문취소", "danger"),
 }
 
 REFUND_STATUS_BADGES = {

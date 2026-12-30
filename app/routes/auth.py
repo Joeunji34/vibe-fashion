@@ -7,6 +7,7 @@ from typing import Any, Callable, TypeVar, cast
 import httpx
 from flask import (
     Blueprint,
+    abort,
     current_app,
     g,
     redirect,
@@ -25,7 +26,7 @@ from app.order_status import (
     REFUND_CATEGORIES,
     REFUND_STATUS_BADGES,
 )
-from app.order_amounts import order_amounts
+from app.order_amounts import order_amounts, won_amount
 from app.supabase_clients import get_trusted_supabase_client
 
 
@@ -243,6 +244,32 @@ def login_required(view: F) -> F:
         except RuntimeError:
             current_app.logger.exception("Supabase 인증 설정을 확인할 수 없습니다.")
             return redirect(url_for("auth.login", error="service_unavailable"))
+        return view(*args, **kwargs)
+
+    return cast(F, wrapped)
+
+
+def admin_required(view: F) -> F:
+    @wraps(view)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        if not session.get("user_id"):
+            return redirect(url_for("auth.login", error="login_required"))
+
+        client = get_authenticated_supabase_client()
+        if client is None:
+            return redirect(url_for("auth.login", error="session_expired"))
+
+        response = (
+            client.table("profiles")
+            .select("role")
+            .eq("id", session["user_id"])
+            .limit(1)
+            .execute()
+        )
+        profiles = response.data or []
+        if not profiles or profiles[0].get("role") != "admin":
+            abort(403)
+
         return view(*args, **kwargs)
 
     return cast(F, wrapped)
@@ -559,6 +586,12 @@ def mypage():
             current_app.logger.warning("주문 금액 표시 확인 필요: order=%s", order["id"])
         order["total_display"] = (
             "{:,}원".format(amounts[2]) if amounts else "금액 확인 필요"
+        )
+        order["legacy_amount"] = bool(
+            amounts and amounts[2] != won_amount(order["total_amount"])
+        )
+        order["can_resume_payment"] = bool(
+            amounts and amounts[2] > 0 and not order["legacy_amount"]
         )
 
     refunds_response = (

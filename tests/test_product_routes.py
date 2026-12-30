@@ -727,7 +727,7 @@ class ProductRoutesTestCase(unittest.TestCase):
             ("delivered", "배송완료", "success"),
             ("refund_requested", "환불신청 검토중", "warning"),
             ("refunded", "환불완료", "warning"),
-            ("cancelled", "주문취소", "secondary"),
+            ("cancelled", "주문취소", "danger"),
         ]
         with self.client.session_transaction() as browser_session:
             browser_session["user_id"] = "user-123"
@@ -876,6 +876,9 @@ class ProductRoutesTestCase(unittest.TestCase):
         ), patch(
             "app.routes.main._trusted_supabase_client",
             return_value=self.supabase,
+        ), patch(
+            "app.routes.main._get_toss_payment_by_order_id",
+            return_value=None,
         ):
             checkout_page = self.client.get(
                 "/order/checkout", base_url="http://127.0.0.1:5000"
@@ -912,6 +915,100 @@ class ProductRoutesTestCase(unittest.TestCase):
         self.assertNotIn("cart_id", self.supabase.insert_payloads["order_items"][0])
         self.assertEqual(self.options[1]["stock"], 3)
         self.assertEqual(len(self.supabase.tables["carts"]), 1)
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_pending_order_checkout_checks_toss_before_retry(self):
+        self.supabase.tables["orders"] = [{
+            "id": "order-1", "profile_id": "user-123",
+            "order_number": "VF-ORDER-1", "status": "pending",
+            "total_amount": 22900, "shipping_fee": 3000, "payment_key": None,
+            "recipient_name": "홍길동", "recipient_phone": "01012345678",
+        }]
+        self.supabase.tables["order_items"] = [{
+            "order_id": "order-1", "product_id": self.product_id,
+            "option_id": "option-red-m", "product_name": "상품",
+            "quantity": 1, "price": 19900,
+        }]
+        self.products[0]["sale_price"] = 19900
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._get_toss_payment_by_order_id",
+            side_effect=[None, {"status": "DONE"}, requests.Timeout(), ValueError()],
+        ) as lookup:
+            available = self.client.get("/payment/checkout/order-1")
+            completed = self.client.get("/payment/checkout/order-1")
+            timeout = self.client.get("/payment/checkout/order-1")
+            invalid = self.client.get("/payment/checkout/order-1")
+        self.assertEqual(available.status_code, 200)
+        self.assertIn("토스 결제창 열기".encode(), available.data)
+        self.assertEqual(completed.status_code, 409)
+        self.assertIn("기존 결제 내역이 있습니다".encode(), completed.data)
+        for response in (timeout, invalid):
+            self.assertEqual(response.status_code, 502)
+            self.assertNotIn(b"js.tosspayments.com", response.data)
+        lookup.assert_called_with("VF-ORDER-1", "test_sk_example")
+
+    @patch.dict(os.environ, {
+        "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
+        "TOSSPAYMENTS_SECRET_KEY": "test_sk_example",
+    })
+    def test_pending_order_retry_rechecks_current_stock_and_price(self):
+        self.supabase.tables["orders"] = [{
+            "id": "order-1", "profile_id": "user-123",
+            "order_number": "VF-ORDER-1", "status": "pending",
+            "total_amount": 22900, "shipping_fee": 3000, "payment_key": None,
+            "recipient_name": "홍길동", "recipient_phone": "01012345678",
+        }]
+        self.supabase.tables["order_items"] = [{
+            "order_id": "order-1", "product_id": self.product_id,
+            "option_id": "option-red-m", "product_name": "상품",
+            "quantity": 1, "price": 19900,
+        }]
+        self.products[0]["sale_price"] = 19900
+        self.options[1]["stock"] = 0
+        with self.client.session_transaction() as browser_session:
+            browser_session["user_id"] = "user-123"
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client", return_value=self.supabase,
+        ), patch(
+            "app.routes.main._get_toss_payment_by_order_id", return_value=None,
+        ):
+            out_of_stock = self.client.get("/payment/checkout/order-1")
+            self.options[1]["stock"] = 3
+            self.products[0]["sale_price"] = 21900
+            changed_price = self.client.get("/payment/checkout/order-1")
+        self.assertEqual(out_of_stock.status_code, 409)
+        self.assertIn("재고가 부족합니다".encode(), out_of_stock.data)
+        self.assertEqual(changed_price.status_code, 409)
+        self.assertIn("상품 가격이 변경되었습니다".encode(), changed_price.data)
+        self.assertNotIn(b"js.tosspayments.com", changed_price.data)
+
+    def test_toss_order_lookup_only_accepts_payment_not_found(self):
+        from app.routes.main import _get_toss_payment_by_order_id
+
+        response = Mock(status_code=404)
+        response.json.return_value = {"code": "NOT_FOUND_PAYMENT"}
+        with patch("app.routes.main.requests.get", return_value=response) as get:
+            self.assertIsNone(_get_toss_payment_by_order_id("VF-ORDER-1", "test_sk_example"))
+        get.assert_called_once_with(
+            "https://api.tosspayments.com/v1/payments/orders/VF-ORDER-1",
+            auth=("test_sk_example", ""), timeout=10,
+        )
+        response.json.return_value = {"code": "NOT_FOUND"}
+        response.raise_for_status.side_effect = requests.HTTPError()
+        with patch("app.routes.main.requests.get", return_value=response):
+            with self.assertRaises(requests.HTTPError):
+                _get_toss_payment_by_order_id("VF-ORDER-1", "test_sk_example")
 
     @patch.dict(os.environ, {
         "TOSSPAYMENTS_CLIENT_KEY": "test_ck_example",
@@ -1238,6 +1335,7 @@ class ProductRoutesTestCase(unittest.TestCase):
                 query_string={"orderId": "VF-ORDER-1", "paymentKey": "key", "amount": "19900"},
             )
         self.assertEqual(checkout.status_code, 409)
+        self.assertIn("이전 방식으로 저장된 주문입니다.".encode(), checkout.data)
         self.assertEqual(callback.status_code, 409)
         approve.assert_not_called()
 

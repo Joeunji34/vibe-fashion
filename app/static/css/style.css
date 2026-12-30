@@ -223,6 +223,93 @@ body {
   font-size: 0.8rem;
 }
 
+.error-page {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  background:
+    radial-gradient(ellipse at 50% 40%, rgba(255, 107, 91, 0.08), transparent 34rem),
+    var(--paper);
+}
+
+.error-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding-top: 4rem;
+  padding-bottom: 4rem;
+}
+
+.error-card {
+  width: 100%;
+  max-width: 620px;
+  padding: clamp(2rem, 6vw, 4rem);
+  border-radius: 1.5rem;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 1.5rem 4rem rgba(26, 42, 74, 0.08);
+}
+
+.error-art {
+  position: relative;
+  display: grid;
+  width: 132px;
+  height: 132px;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #fff4f1, #f8e9e7);
+  color: var(--navy);
+}
+
+.error-art-orbit {
+  position: absolute;
+  inset: 12px;
+  border: 1px solid rgba(255, 107, 91, 0.4);
+  border-radius: 50%;
+}
+
+.error-art-mark {
+  font-family: "Playfair Display", serif;
+  font-size: 4.5rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.error-art-label {
+  position: absolute;
+  bottom: -0.5rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background: var(--navy);
+  color: #fff;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.error-art-payment .error-art-mark {
+  color: var(--coral);
+}
+
+.error-title {
+  margin-bottom: 0.85rem;
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  font-weight: 600;
+  letter-spacing: -0.06em;
+}
+
+.error-message {
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.error-hint {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .footer-brand {
   font-size: 0.95rem;
   text-decoration: none;
