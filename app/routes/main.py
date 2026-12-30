@@ -575,6 +575,47 @@ def admin_orders():
     )
 
 
+@main.route("/admin/refunds")
+@login_required
+@admin_required
+def admin_refunds():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    refunds_response = (
+        client.table("refunds")
+        .select(
+            "category, reason, created_at, "
+            "orders!refunds_order_id_fkey(order_number, total_amount)"
+        )
+        .eq("status", "requested")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    refunds = refunds_response.data or []
+    for refund in refunds:
+        created_at = refund.get("created_at")
+        refund["created_at_display"] = (
+            created_at.replace("T", " ")[:16]
+            if isinstance(created_at, str)
+            else ""
+        )
+        order = refund.get("orders") or {}
+        refund["order_number"] = order.get(
+            "order_number",
+            "주문번호 확인 불가",
+        )
+        total_amount = order.get("total_amount")
+        refund["total_display"] = (
+            "{:,}원".format(int(won_amount(total_amount)))
+            if total_amount is not None
+            else "금액 확인 필요"
+        )
+
+    return render_template("admin/refunds.html", refunds=refunds)
+
+
 @main.route("/admin/orders/<order_id>")
 @login_required
 @admin_required

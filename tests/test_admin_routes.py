@@ -62,6 +62,7 @@ class AdminRoutesTestCase(unittest.TestCase):
         for path in (
             "/admin",
             "/admin/orders",
+            "/admin/refunds",
             "/admin/orders/order-1",
             "/admin/products",
         ):
@@ -171,7 +172,7 @@ class AdminRoutesTestCase(unittest.TestCase):
         self.assertIn("대시보드", page)
         self.assertIn("상품관리", page)
         self.assertIn("주문 관리", page)
-        self.assertIn("환불관리", page)
+        self.assertIn("환불 관리", page)
         orders_count_query.neq.assert_called_once_with("status", "cancelled")
         refunds_query.eq.assert_called_once_with("status", "requested")
         revenue_query.in_.assert_called_once_with(
@@ -243,6 +244,64 @@ class AdminRoutesTestCase(unittest.TestCase):
         )
         orders_query.order.assert_called_once_with("created_at", desc=True)
         customer_profiles_query.in_.assert_called_once_with("id", ["customer-1"])
+
+    def test_admin_refunds_displays_requested_refunds(self):
+        client, profile_role_query = self.profile_client("admin")
+        refunds_query = unittest.mock.Mock()
+        refunds_query.select.return_value = refunds_query
+        refunds_query.eq.return_value = refunds_query
+        refunds_query.order.return_value = refunds_query
+        refunds_query.execute.return_value = SimpleNamespace(
+            data=[
+                {
+                    "category": "상품불량",
+                    "reason": "봉제선이 풀려 있습니다.",
+                    "created_at": "2026-12-30T12:15:00+00:00",
+                    "orders": {
+                        "order_number": "VF-ORDER-1",
+                        "total_amount": 25000,
+                    },
+                }
+            ]
+        )
+        client.table = lambda table_name: (
+            profile_role_query if table_name == "profiles" else refunds_query
+        )
+        self.set_session_user()
+
+        with patch(
+            "app.routes.auth.get_authenticated_supabase_client",
+            return_value=client,
+        ), patch(
+            "app.routes.main.get_authenticated_supabase_client",
+            return_value=client,
+        ):
+            response = self.client.get("/admin/refunds")
+
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        for expected in (
+            "환불 관리",
+            "주문번호",
+            "신청 사유",
+            "신청일시",
+            "주문 금액",
+            "VF-ORDER-1",
+            "상품불량",
+            "봉제선이 풀려 있습니다.",
+            "2026-12-30 12:15",
+            "25,000원",
+        ):
+            self.assertIn(expected, page)
+        self.assertNotIn("승인", page)
+        self.assertNotIn("거절", page)
+        self.assertNotIn("nav-tabs", page)
+        refunds_query.select.assert_called_once_with(
+            "category, reason, created_at, "
+            "orders!refunds_order_id_fkey(order_number, total_amount)"
+        )
+        refunds_query.eq.assert_called_once_with("status", "requested")
+        refunds_query.order.assert_called_once_with("created_at", desc=True)
 
     def test_admin_order_detail_displays_order_items_shipping_and_customer(self):
         client, profile_role_query = self.profile_client("admin")
