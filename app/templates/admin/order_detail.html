@@ -156,6 +156,7 @@
             badge.textContent = result.status_label;
             if (result.next_status) {
               button.dataset.nextStatus = result.next_status;
+              button.disabled = false;
             } else {
               button.remove();
             }

@@ -234,6 +234,7 @@ class AdminRoutesTestCase(unittest.TestCase):
         self.assertIn("배송완료", page)
         self.assertIn("다음 단계로", page)
         self.assertIn('data-status-url="/admin/orders/order-1/status"', page)
+        self.assertIn('data-detail-url="/admin/orders/order-1"', page)
         self.assertIn("customer@example.com", page)
         self.assertLess(page.index("VF-ORDER-2"), page.index("VF-ORDER-1"))
         self.assertIn('href="/admin/orders"', page)
