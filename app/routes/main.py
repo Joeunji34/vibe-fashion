@@ -474,6 +474,61 @@ def admin():
     )
 
 
+@main.route("/admin/orders")
+@login_required
+@admin_required
+def admin_orders():
+    client = get_authenticated_supabase_client()
+    if client is None:
+        return redirect(url_for("auth.login", error="session_expired"))
+
+    orders_response = (
+        client.table("orders")
+        .select("profile_id, order_number, total_amount, status, created_at")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    orders = orders_response.data or []
+    profile_ids = list(
+        dict.fromkeys(
+            order["profile_id"]
+            for order in orders
+            if order.get("profile_id")
+        )
+    )
+    profiles_by_id = {}
+    if profile_ids:
+        profiles_response = (
+            client.table("profiles")
+            .select("id, email")
+            .in_("id", profile_ids)
+            .execute()
+        )
+        profiles_by_id = {
+            profile["id"]: profile.get("email", "")
+            for profile in profiles_response.data or []
+        }
+
+    for order in orders:
+        order["customer_email"] = profiles_by_id.get(
+            order.get("profile_id"), ""
+        )
+        order["total_display"] = "{:,}원".format(
+            int(won_amount(order["total_amount"]))
+        )
+        created_at = order.get("created_at")
+        order["created_at_display"] = (
+            created_at.replace("T", " ")[:16]
+            if isinstance(created_at, str)
+            else ""
+        )
+        order["status_label"], order["status_color"] = ORDER_STATUS_BADGES.get(
+            order.get("status"), ("상태 확인 중", "secondary")
+        )
+
+    return render_template("admin/orders.html", orders=orders)
+
+
 @main.route("/admin/products", methods=["GET", "POST"])
 @login_required
 @admin_required
