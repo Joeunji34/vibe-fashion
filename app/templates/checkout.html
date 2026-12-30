@@ -125,12 +125,14 @@
                   class="btn btn-dark btn-lg w-100 rounded-pill"
                   id="checkout-submit"
                   type="submit"
-                  {% if not dummy_payment_enabled %}disabled{% endif %}
-                >결제하기</button>
+                  {% if not dummy_payment_enabled and not toss_payment_enabled %}disabled{% endif %}
+                >{% if toss_payment_enabled %}토스 결제 계속하기{% else %}결제하기{% endif %}</button>
                 {% if dummy_payment_enabled %}
                 <p class="small text-secondary text-center mt-3 mb-0">테스트용 더미 결제이며 실제 결제는 진행되지 않습니다.</p>
+                {% elif toss_payment_enabled %}
+                <p class="small text-secondary text-center mt-3 mb-0">토스 테스트 결제입니다. 실제 청구는 없지만 주문과 재고는 변경됩니다.</p>
                 {% else %}
-                <p class="small text-danger text-center mt-3 mb-0">더미 결제는 개발 및 테스트 환경에서만 사용할 수 있습니다.</p>
+                <p class="small text-danger text-center mt-3 mb-0">결제 설정을 완료해야 주문할 수 있습니다.</p>
                 {% endif %}
               </form>
             </div>
